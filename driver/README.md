@@ -804,7 +804,7 @@ intake 的拒读 settings 增加 `Read(/proc/**)`。测试只断言该字符串�
 核对候选仓库的流水线；缺省时发现结果把全部仓库判为不接管，调度器不领任何票。
 `repositories` 已删除（OF-43）。旧文件中残留的该键被忽略，不影响加载；部署后从 `driver.toml` 删去即可。
 
-`[agents.<名称>]` 节登记模型角色可用的 agent CLI（`binary`、`probe_args`、`review_args`、`correction_args`、`relay`）。`probe_timeout` 设定该 agent 单次模型探测的期限，取 TOML 时长字符串，须大于 0 且不超过 `"240s"`，不写时为 120 秒；取值无效时 driver.toml 加载失败。
+`[agents.<名称>]` 节登记模型角色可用的 agent CLI（`binary`、`probe_args`、`review_args`、`correction_args`、`relay`）。`probe_timeout` 设定该 agent 单次模型探测的期限，取 TOML 时长字符串，须大于 0 且不超过 `"240s"`，不写时为 120 秒；取值无效时 driver.toml 加载失败。`review_timeout` 设定该 agent 单次 reviewer 会话的期限，格式相同，须大于 0 且不超过 `"60m"`，不写时为 10 分钟；reviewer 取实际选中的候选 agent 的值，主选冷却选中兜底、或模型不可用后重试下一个候选时，都换成该候选的值。Gate、correction 与 cross review 的期限不受影响。
 
 ```toml
 max_in_flight = 20

@@ -13,8 +13,10 @@ import (
 )
 
 const (
-	DefaultProbeTimeout = 120 * time.Second
-	MaxProbeTimeout     = 240 * time.Second
+	DefaultProbeTimeout  = 120 * time.Second
+	MaxProbeTimeout      = 240 * time.Second
+	DefaultReviewTimeout = 10 * time.Minute
+	MaxReviewTimeout     = 60 * time.Minute
 )
 
 // ProbeTimeout bounds one model probe; zero means DefaultProbeTimeout.
@@ -32,6 +34,21 @@ func (t *ProbeTimeout) UnmarshalText(text []byte) error {
 	return nil
 }
 
+// ReviewTimeout bounds one reviewer session; zero means DefaultReviewTimeout.
+type ReviewTimeout time.Duration
+
+func (t *ReviewTimeout) UnmarshalText(text []byte) error {
+	d, err := time.ParseDuration(string(text))
+	if err != nil {
+		return fmt.Errorf("review_timeout: %w", err)
+	}
+	if d <= 0 || d > MaxReviewTimeout {
+		return fmt.Errorf("review_timeout %s must be positive and at most %s", d, MaxReviewTimeout)
+	}
+	*t = ReviewTimeout(d)
+	return nil
+}
+
 type Profile struct {
 	Name           string   `toml:"-"`
 	Binary         string   `toml:"binary"`
@@ -40,10 +57,11 @@ type Profile struct {
 	CorrectionArgs []string `toml:"correction_args"`
 	// IntakeArgs start an intake conversation; IntakeResumeArgs continue the
 	// one {conversation} names.
-	IntakeArgs       []string     `toml:"intake_args"`
-	IntakeResumeArgs []string     `toml:"intake_resume_args"`
-	Relay            bool         `toml:"relay"`
-	ProbeTimeout     ProbeTimeout `toml:"probe_timeout"`
+	IntakeArgs       []string      `toml:"intake_args"`
+	IntakeResumeArgs []string      `toml:"intake_resume_args"`
+	Relay            bool          `toml:"relay"`
+	ProbeTimeout     ProbeTimeout  `toml:"probe_timeout"`
+	ReviewTimeout    ReviewTimeout `toml:"review_timeout"`
 	reviewPrefix     string
 	builtinReviewer  bool
 	extendedContext  bool
@@ -128,6 +146,10 @@ func Names() []string {
 
 func (p Profile) ProbeLimit() time.Duration {
 	return cmp.Or(time.Duration(p.ProbeTimeout), DefaultProbeTimeout)
+}
+
+func (p Profile) ReviewLimit() time.Duration {
+	return cmp.Or(time.Duration(p.ReviewTimeout), DefaultReviewTimeout)
 }
 
 func (p Profile) Executable() string { return cmp.Or(p.Binary, p.Name) }

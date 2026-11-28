@@ -217,7 +217,7 @@ func (c *Commands) Review(ctx context.Context, repo, base, head string, estimate
 	if err = os.WriteFile(name, []byte(input), 0o600); err != nil {
 		return "", tier, errors.New("review input write failed")
 	}
-	spec := runx.Spec{Path: "/bin/sh", Args: config.ReviewerLaunchArgs(command, used, name), Dir: dir, Timeout: 10 * time.Minute}
+	spec := runx.Spec{Path: "/bin/sh", Args: config.ReviewerLaunchArgs(command, used, name), Dir: dir}
 	profile, _ := agentcli.Lookup(used.Agent)
 	if len(candidates) == 0 {
 		var matched bool
@@ -227,6 +227,7 @@ func (c *Commands) Review(ctx context.Context, repo, base, head string, estimate
 		}
 	}
 	spec.Env = c.reviewerEnv(profile)
+	spec.Timeout = profile.ReviewLimit()
 	b, err := c.runSpec(ctx, spec)
 	if err == nil {
 		return string(b), tier, nil
@@ -244,6 +245,7 @@ func (c *Commands) Review(ctx context.Context, repo, base, head string, estimate
 	spec.Args = config.ReviewerLaunchArgs(command, next, name)
 	profile, _ = agentcli.Lookup(next.Agent)
 	spec.Env = c.reviewerEnv(profile)
+	spec.Timeout = profile.ReviewLimit()
 	runx.LoggerFrom(ctx).Info("reviewer model unavailable; retrying with next candidate", "tier", tier, "unavailable", used.String(), "selected", next.String())
 	if b, err = c.runSpec(ctx, spec); err != nil {
 		if _, _, modelErr = config.RetryAfterModelError(c.StateRoot, next, nil, b, err, time.Now()); modelErr != nil {
