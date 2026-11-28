@@ -22,6 +22,7 @@ export const ROLE_LABELS: Record<RoleId, string> = {
   resolver: '二线',
   resolver_top: '终审',
   intake: '需求助手',
+  correction: 'correction',
 }
 
 const FILE_SOURCES = {

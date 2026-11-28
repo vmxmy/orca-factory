@@ -203,6 +203,7 @@ func testConfigSnapshot(t *testing.T, withProfile bool) {
 		{"resolver", "claude", "claude-opus-5-5", "high", "AGENT_TIER_STRONG", "claude:claude-opus-5-5:high", "repository"},
 		{"resolver_top", "codex", "gpt-6.2-astra", "max", "AGENT_ROLE_RESOLVER_TOP", "codex:gpt-6.2-astra:max", "repository"},
 		{"intake", "codex", "gpt-6.1-sol", "high", "AGENT_ROLE_INTAKE", "codex:gpt-6.1-sol:high", "repository"},
+		{"correction", "claude", "claude-opus-5-5", "high", "AGENT_TIER_STRONG", "claude:claude-opus-5-5:high", "repository"},
 	}
 	if withProfile {
 		wantRoles[3] = role{"resolver", "codex", "resolver", "high", "AGENT_ROLE_RESOLVER", "codex:resolver:high", "profile:daily"}
@@ -329,5 +330,54 @@ func TestGearRecordingIsEmbeddedInPluginSample(t *testing.T) {
 		if embedded := "export const " + want.constant + ": string = String.raw`" + lines[i] + "`"; !strings.Contains(string(sample), embedded) {
 			t.Errorf("sample-config.ts does not embed recording line %d as %s", i+1, want.constant)
 		}
+	}
+}
+
+func TestResolverTopPrecedesCorrectionWithoutIntake(t *testing.T) {
+	roles := configRepositoryRoles(map[string]string{"AGENT_TIER_DEFAULT": "codex::low"}, nil)
+	var order []string
+	for _, role := range withResolverTop(roles, "codex:gpt-6.2-astra:max") {
+		order = append(order, role.Role)
+	}
+	if got, want := strings.Join(order, " "), "worker_default resolver resolver_top correction"; got != want {
+		t.Fatalf("roles=%q, want %q", got, want)
+	}
+}
+
+// TestCorrectionRecordingIsEmbeddedInPluginSample keeps the ziikoo-driver
+// plugin's RECORDED_CORRECTION_CONFIG identical to the recorded `config --json`
+// whose every repository lists correction right after intake.
+func TestCorrectionRecordingIsEmbeddedInPluginSample(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "testdata", "recorded", "driver-config-json-correction.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snapshot struct {
+		Repos []struct {
+			Name  string
+			Roles []struct{ Role string }
+		}
+	}
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Repos) == 0 {
+		t.Fatal("recording has no repositories")
+	}
+	for _, repo := range snapshot.Repos {
+		roles := make([]string, 0, len(repo.Roles))
+		for _, role := range repo.Roles {
+			roles = append(roles, role.Role)
+		}
+		if !strings.HasSuffix(strings.Join(roles, " "), "intake correction") {
+			t.Fatalf("%s roles=%q, want intake then correction last", repo.Name, roles)
+		}
+	}
+	sample, err := os.ReadFile(filepath.Join("..", "..", "..", ".claude", "skills", "ziikoo-driver", "test", "sample-recorded.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(sample), "RECORDED_CORRECTION_CONFIG: string = String.raw`"+strings.TrimSpace(string(raw))+"`") {
+		t.Fatal("panel RECORDED_CORRECTION_CONFIG differs from driver-config-json-correction.json")
 	}
 }

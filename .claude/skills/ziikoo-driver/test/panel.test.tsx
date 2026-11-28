@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine, FoundElement } from 'claude-code/testing'
 import type { On, ProcessRunInit, ProcessRunResult } from 'claude-code'
 
-import { GENERATED_SCOPE_STATUS } from './sample-recorded'
+import { GENERATED_SCOPE_STATUS, RECORDED_CORRECTION_CONFIG } from './sample-recorded'
 import { RECORDED_GEAR_CONFIG, RECORDED_GEAR_MANUAL_CONFIG, RECORDED_GEAR_PROFILE_CONFIG, SAMPLE_CONFIG } from './sample-config'
 import { parseConfig, sourceLabel } from '../hooks/config'
 import { SAMPLE_CONTROL_LOGS, SAMPLE_ISSUE_LOGS, SAMPLE_LOGS, SAMPLE_RECORDED_ANSI_LOGS } from './sample-logs'
@@ -213,6 +213,12 @@ test('routing accepts override and profile sources; scheduler and environment ke
   }
   expect(withSource('scheduler', 'override')).toThrow('scheduler[0].source 取值未知：override')
   expect(withSource('environment', 'profile:recording')).toThrow('environment[0].source 取值未知：profile:recording')
+})
+
+test('roles accept the correction row that config lists after intake', () => {
+  const parsed = parseConfig(RECORDED_CORRECTION_CONFIG)
+  for (const repo of parsed.repos) expect(repo.roles.map(one => one.role).slice(-2)).toEqual(['intake', 'correction'])
+  expect(parsed.repos[0]?.roles.at(-1)).toMatchObject({ key: 'AGENT_TIER_STRONG', raw: 'claude:claude-opus-5-5:xhigh' })
 })
 
 test('不配置时自动选择绑定地址并复制 URL，非 SSH 会话打开本机浏览器', async ($, on) => {

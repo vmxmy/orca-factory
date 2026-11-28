@@ -43,22 +43,24 @@ func (e *Executor) recovery() Recovery {
 	return nil
 }
 
-var defaultCorrectionCandidates = []modelhealth.Ref{
-	{Agent: "claude", Model: "claude-opus-5-5", Effort: "high"},
-	{Agent: "codex", Model: "gpt-6.2-astra", Effort: "high"},
-}
-
-// correctionCandidates keeps the built-in primary or fallback wherever the
-// configured value is unset or invalid.
-func correctionCandidates(primary, fallback string) []modelhealth.Ref {
-	candidates := slices.Clone(defaultCorrectionCandidates)
-	if ref, err := modelhealth.Parse(primary); err == nil {
-		candidates[0] = ref
+// correctionCandidates reads the first configured key of AGENT_CORRECTION,
+// AGENT_TIER_STRONG and AGENT_TIER_DEFAULT, followed by that key's fallbacks.
+func correctionCandidates(value func(string) string) ([]modelhealth.Ref, error) {
+	for _, key := range []string{"AGENT_CORRECTION", "AGENT_TIER_STRONG", "AGENT_TIER_DEFAULT"} {
+		if value(key) == "" {
+			continue
+		}
+		primary, err := modelhealth.Parse(value(key))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", key, err)
+		}
+		fallback, err := config.ParseFallback(value(config.FallbackKey(key)))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", config.FallbackKey(key), err)
+		}
+		return append([]modelhealth.Ref{primary}, fallback...), nil
 	}
-	if refs, err := config.ParseFallback(fallback); err == nil && len(refs) > 0 {
-		candidates = append(candidates[:1], refs...)
-	}
-	return candidates
+	return nil, errors.New("correction requires AGENT_CORRECTION, AGENT_TIER_STRONG or AGENT_TIER_DEFAULT")
 }
 
 func (c *Commands) Correction(ctx context.Context, req CorrectionRequest) error {
@@ -69,7 +71,7 @@ func (c *Commands) Correction(ctx context.Context, req CorrectionRequest) error 
 	prompt := fmt.Sprintf("%s\n\nCorrection file: %q\nCorrection: %d/3\nFailure: %s\nBrief:\n%s", role, req.Path, req.Number, req.Cause, req.Brief)
 	candidates := c.CorrectionCandidates
 	if len(candidates) == 0 {
-		candidates = defaultCorrectionCandidates
+		return errors.New("correction has no configured model candidates")
 	}
 	ref := candidates[0]
 	if c.StateRoot != "" {
