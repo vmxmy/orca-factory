@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -53,6 +54,8 @@ func TestConnectionResetIsTransient(t *testing.T) {
 }
 
 func TestCreatePRIdempotent(t *testing.T) {
+	// Only the hanging POST should hit this deadline; it leaves GETs room under -race.
+	const postTimeout = 500 * time.Millisecond
 	for _, exists := range []bool{true, false} {
 		t.Run(fmt.Sprint(exists), func(t *testing.T) {
 			var gets, posts atomic.Int64
@@ -83,11 +86,12 @@ func TestCreatePRIdempotent(t *testing.T) {
 				}
 				posts.Add(1)
 				// The server accepted the write but its response times out.
-				select {
-				case <-r.Context().Done():
-				case <-time.After(100 * time.Millisecond):
+				// Reading the body to EOF lets the server see the client close the connection.
+				if _, err := io.Copy(io.Discard, r.Body); err != nil {
+					t.Error(err)
 				}
-			}, Options{HTTPClient: &http.Client{Timeout: 30 * time.Millisecond}})
+				<-r.Context().Done()
+			}, Options{HTTPClient: &http.Client{Timeout: postTimeout}})
 			pr, err := c.CreatePR(context.Background(), "acme", "app", CreatePRRequest{Head: "acme:topic", Base: "main", Title: "A change"})
 			if err != nil || pr.Number != 17 {
 				t.Fatalf("pr=%+v err=%v", pr, err)
