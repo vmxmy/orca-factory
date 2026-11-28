@@ -248,11 +248,32 @@ func TestCorrectionStartsFreshTerminalWhenAgentUnconfigured(t *testing.T) {
 	}
 }
 
+// recordedInvalidArgument replays the recorded invalid_argument worker-start
+// rejection (exit 1, see CONTRACTS.md) through the Orca client's envelope parsing.
+func recordedInvalidArgument(t *testing.T) error {
+	t.Helper()
+	t.Setenv("AGENT_DRIVER_STATE_ROOT", t.TempDir())
+	sample, err := filepath.Abs("../../testdata/recorded/orca-worker-start-invalid-argument.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(t.TempDir(), "orca")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ncat '"+sample+"'\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err = (&orca.Client{Path: script}).WorkerStart(context.Background(), orca.RequestID("OF-692", "executor", "probe", 1),
+		orca.StartOptions{Run: "run_probe", Task: "task_probe", Worktree: "new-top-level", Agent: "antigravity", Model: "gemini-4-neon-xhigh", Effort: "xhigh"})
+	return err
+}
+
 // Orca rejects a worker start with invalid_argument when it cannot launch the
 // requested agent/model/effort; that is a definite outcome, so the same
 // execution tries the next fallback candidate once each under its own request.
 func TestWorkerStartInvalidArgumentTriesNextCandidate(t *testing.T) {
-	invalid := &orca.RejectedError{Code: "invalid_argument"}
+	invalid := recordedInvalidArgument(t)
+	if invalid == nil || !orca.IsInvalidArgument(invalid) || orca.IsTerminalStale(invalid) {
+		t.Fatalf("recorded rejection = %v, want invalid_argument only", invalid)
+	}
 	primary, first := "codex:gpt-6-astra:low", "claude:claude-opus-5-5:high"
 	setup := func(t *testing.T, startErrs map[string]error) (*Executor, *reuseOrca, Ticket) {
 		e, o, _, _, _, ticket := recoveryFixture(t)
