@@ -34,7 +34,7 @@ type Commands struct {
 	ReviewerCandidates      []modelhealth.Ref
 	ReviewerSmallCandidates []modelhealth.Ref
 	// CorrectionCandidates is the correction session's primary followed by
-	// its ordered fallbacks; empty means the built-in pair.
+	// its ordered fallbacks.
 	CorrectionCandidates []modelhealth.Ref
 	StateRoot            string
 	// InstallCommand comes from the primary checkout's profile, never from the

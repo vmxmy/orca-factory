@@ -434,12 +434,13 @@ Driver 在本轮回收前列出全部受管仓库的 driver 工作区。解析�
 - `repos`：项目发现（`discoverProjects`）的 `Eligible`，即 driver 实际接管的仓库，顺序与发现结果一致。`roles` 与 `routing` 都从该仓库的 `Repository.Env` 算出。
 - `repos[].profile`：仓库选择的方案名，未选择时为空串。文件或方案不存在时仍保留显式选择的名字。快照读取当前命令进程的配置，不查询常驻服务缓存。
 - `roles[].source`：实际取值键来自仓库时为 `repository`，来自方案时为 `profile:<名>`，内置 `codex` 回退为 `default`。角色回退到 strong 时沿用 strong 键的来源。
-- `roles[].role` 只有八种，固定顺序：`worker_default`、`worker_strong`、`reviewer`、`reviewer_small`、`second_reviewer`、`resolver`、`resolver_top`、`intake`。来源值为空的角色整条省略（例如没配小票审查时没有 `reviewer_small`）。
+- `roles[].role` 只有九种，固定顺序：`worker_default`、`worker_strong`、`reviewer`、`reviewer_small`、`second_reviewer`、`resolver`、`resolver_top`、`intake`、`correction`。来源值为空的角色整条省略（例如没配小票审查时没有 `reviewer_small`）。
   - `worker_default` / `worker_strong`：`AGENT_TIER_DEFAULT` / `AGENT_TIER_STRONG`，按 `agent:model:effort` 切分。施工首轮总用 default 档（`internal/executor/entry.go`），其后的档只在打回后升档时使用。
   - `resolver`：`AGENT_ROLE_RESOLVER`，空时回退 `AGENT_TIER_STRONG`，再空时为 `codex`（与 `internal/scheduler/resolver.go` 一致）。
   - `resolver_top`：`AGENT_ROLE_RESOLVER_TOP` 终审档位，按 `agent:model:effort` 切分，没有回退，空时省略。
-  - 施工与处置角色的 `model` 为空时 `effort` 也为空，与派工时不传 effort 一致；`intake` 照原样保留 effort。
+  - 施工、处置与 correction 角色的 `model` 为空时 `effort` 也为空，与派工时不传 effort 一致；`intake` 照原样保留 effort。
   - `intake`：`AGENT_ROLE_INTAKE`，空时回退 `AGENT_TIER_STRONG`（与 `tierParts` 一致）。
+  - `correction`：`AGENT_CORRECTION`，空时回退 `AGENT_TIER_STRONG`，再空时回退 `AGENT_TIER_DEFAULT`（与 `correctionCandidates` 一致）。只在 config 快照中列出，doctor 不探测。
   - `reviewer` / `reviewer_small` / `second_reviewer`：优先读取对应的结构化键 `AGENT_ROLE_REVIEWER` / `AGENT_ROLE_REVIEWER_SMALL` / `AGENT_ROLE_SECOND_REVIEWER`（直接给出 `agent`、`model`、`effort`），再读取仓库的 `_CMD` 键，最后读取方案中的结构化键。结构化键只支持 `codex` 与 `claude`；`_CMD` 仍按旧规则解析：跳过开头的 `env` 及其 `-u NAME`、`NAME=value` 参数后，第一个词的文件名是 `agent`；`-m` 或 `--model` 后的词、`--model=X`、`model=X`（如 `-c model=X`）给出 `model`；`model_reasoning_effort=X` 或 `--effort X` 给出 `effort`。认不出的部分留空串，`raw` 始终是原值。
   - `key` 是回退后实际取值的那个键，回退到内置 `codex` 时为空串；`model` 为空串表示用该 agent 的默认模型。
 - `repos[].fallbacks`：仓库 env 中每个角色键或档键的 `_FALLBACK`（`config.IsFallbackKey`），按键名排序，含 `AGENT_ROLE_RESOLVER_TOP_FALLBACK` 与 `AGENT_TIER_<档名>_FALLBACK`；其他以 `_FALLBACK` 结尾的键不输出。`value` 是候选列表（空白归一为单个空格），`source` 为 `agent-graph.env`，来自方案时为 `profile:<名>`。按键列出而不挂在角色下，因为各角色读取兜底的键不同：需求助手总读 `AGENT_ROLE_INTAKE_FALLBACK`；处置读当前生效键的兜底，回退到 strong 时读 `AGENT_TIER_STRONG_FALLBACK`（`TestRepositoryFallbacksListEveryFallbackKey`）。
@@ -516,18 +517,13 @@ Driver 在本轮回收前列出全部受管仓库的 driver 工作区。解析�
 
 ## 模型兜底选择（OF-593）
 
-执行器从下面两个键读取 correction 模型。两个键写在仓库 `agent-graph.env` 或 `profiles.toml` 的选中方案里，仓库显式赋值优先；未赋值时沿用 driver 进程环境。键为空或值无法解析时，使用该键的默认值。`profiles.toml` 里的非法值使配置加载失败（`TestProfileAcceptsCorrectionFallback`）。
-
-| 键 | 格式 | 默认值 |
-| --- | --- | --- |
-| `AGENT_CORRECTION` | 主选 `agent:model:effort` | `claude:claude-opus-5-5:high` |
-| `AGENT_CORRECTION_FALLBACK` | 兜底：空格分隔、有序的 `agent:model:effort` 列表 | `codex:gpt-6.2-astra:high` |
+执行器按 `AGENT_CORRECTION` → `AGENT_TIER_STRONG` → `AGENT_TIER_DEFAULT` 的顺序取第一个非空键作为 correction 主选（`agent:model:effort`），兜底只取同一键的 `_FALLBACK`（空格分隔、有序的 `agent:model:effort` 列表）。driver 不内置 correction 模型。这些键写在仓库 `agent-graph.env` 或 `profiles.toml` 的选中方案里，仓库显式赋值优先；未赋值时沿用 driver 进程环境。选中键或其 `_FALLBACK` 的值无法解析时，执行器加载失败，错误带键名（`TestCorrectionCandidatesFromConfig`）。`profiles.toml` 里的非法值使配置加载失败（`TestProfileAcceptsCorrectionFallback`）。`Commands.Correction` 没有候选时报错，不启动会话。
 
 `Commands.Correction` 按主选、兜底列表的顺序选第一个未冷却的候选（`TestCorrectionFallbackCandidateList`）。Claude 通过 `claude -p` 的 `--model` 和 `--effort` 接收配置。Codex 通过 `codex exec --model <model> -c model_reasoning_effort=<effort>` 接收配置，从标准输入读取提示词，`--add-dir` 授予 correction 文件所在目录的写权限。Orca CLI 的 `orca exec --command` 用于操作当前浏览器标签页。
 
 每轮最多启动一个会话，时限为十分钟。命令非零退出时，执行器按输出登记周限额等模型错误，即使会话已写出 `STALLED:` 判定也会登记。下一轮按最新登记选模型。若登记读取失败或全部候选都在冷却，执行器按 OF-661 把失败原因及已有的失败摘要写进子任务简报。见 `TestCorrectionSessionSelectsModelFromRegistry`。
 
-- `config.ParseFallback` 解析 `<键名>_FALLBACK`：空格分隔、有序的 `agent:model:effort` 列表，每项按 `modelhealth.Parse` 校验；空值表示没有兜底。错误只给出键名与候选序号，不含配置值（`TestFallbackKeysParse`）。施工与处置选中 model 为空的候选时用 agent 默认模型且不传 effort，与配置档位相同；需求助手、接入 Agent 与审查按候选原样传参。终审选中不完整的候选时按终审档位无效转人。
+- `config.ParseFallback` 解析 `<键名>_FALLBACK`：空格分隔、有序的 `agent:model:effort` 列表，每项按 `modelhealth.Parse` 校验；空值表示没有兜底。错误只给出键名与候选序号，不含配置值（`TestFallbackKeysParse`）。施工、处置与 correction 选中 model 为空的候选时用 agent 默认模型且不传 effort（correction 也不传 `--model`），与配置档位相同；需求助手、接入 Agent 与审查按候选原样传参。终审选中不完整的候选时按终审档位无效转人。
 - `config.SelectModel` 在有兜底时打开状态根目录的 `model-health.json`，用 `Registry.Select` 在「主选 + 兜底」中取第一个未在冷却的候选；全部冷却时返回主选。没有兜底时不读登记。登记读取失败时返回主选和错误，调用方记 warn 日志后按主选继续。
 - worker：每个起新 agent 的派工点按已知档名调用 `Executor.tierModel`，读取 `TierSettings["AGENT_TIER_<档名>_FALLBACK"]`：首轮用执行器自身档（`Config.Tier`，空为 `default`），打回与恢复已建子任务用 `correctionTier` 算出的档。`startDispatch` 起新 agent 前把 checkpoint 的 `Launch` 记为 `unconfirmed`，收到 worker-start 回执后改为回执的 `launch.effective`，回执没有有效身份时取请求档位；复用终端的派工保留原值。`unconfirmed` 不等于任何选择，打回不复用该终端。打回只在旧终端的 `Launch` 等于本轮选择时复用该终端；没有 `Launch` 的旧 checkpoint 视为运行配置档位（`TestWorkerStartUsesTierFallbackWhenPrimaryUnavailable`、`TestWorkerTierModelUsesNamedTierFallback`、`TestEffectiveLaunchReadsRecordedReceipt`）。`repositoryExecutor` 从仓库 env 与方案取这些键，值无效时执行器启动失败（`TestWorkerStartUsesTierFallbackWhenPrimaryUnavailable`）。
 - 处置与终审：`ResolveTicket` 用当前生效的键（`AGENT_ROLE_RESOLVER`、回退的 `AGENT_TIER_STRONG` 或 `AGENT_ROLE_RESOLVER_TOP`）的兜底；内置 `codex` 回退没有兜底。选中的档位作为新处置记录的 agent/model/effort；已有 `pending`、`running`、`settled` 记录的轮次沿用冻结档位，`launch.effective` 核对不变。候选的 agent 必须是 `codex` 或 `claude`（`TestTopResolverUsesFallbackWhenPrimaryUnavailable`）。

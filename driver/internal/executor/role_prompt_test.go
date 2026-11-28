@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vmxmy/orca-factory/driver/internal/modelhealth"
 	"github.com/vmxmy/orca-factory/driver/internal/runx"
 )
 
@@ -69,7 +70,7 @@ func TestRolePromptWorkerSpecPrefixesRolesBeforeBrief(t *testing.T) {
 func TestRolePromptCorrectionStartsWithRole(t *testing.T) {
 	repo := t.TempDir()
 	var prompt string
-	c := &Commands{Run: func(_ context.Context, s runx.Spec) ([]byte, error) {
+	c := &Commands{CorrectionCandidates: []modelhealth.Ref{{Agent: "claude", Model: "correction", Effort: "high"}}, Run: func(_ context.Context, s runx.Spec) ([]byte, error) {
 		prompt = s.Args[1]
 		return nil, nil
 	}}

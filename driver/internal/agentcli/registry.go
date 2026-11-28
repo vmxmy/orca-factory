@@ -190,7 +190,10 @@ func (p Profile) IntakeArgv(model, effort, prompt, conversation string) []string
 }
 
 func (p Profile) CorrectionArgv(model, effort, prompt, dir string) []string {
-	return expand(p.CorrectionArgs, model, effort, prompt, dir, false)
+	if model == "" {
+		effort = ""
+	}
+	return expand(p.CorrectionArgs, model, effort, prompt, dir, true)
 }
 
 func (p Profile) CorrectionStdin() bool {

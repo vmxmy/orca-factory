@@ -203,6 +203,7 @@ func testConfigSnapshot(t *testing.T, withProfile bool) {
 		{"resolver", "claude", "claude-opus-5-5", "high", "AGENT_TIER_STRONG", "claude:claude-opus-5-5:high", "repository"},
 		{"resolver_top", "codex", "gpt-6.2-astra", "max", "AGENT_ROLE_RESOLVER_TOP", "codex:gpt-6.2-astra:max", "repository"},
 		{"intake", "codex", "gpt-6.1-sol", "high", "AGENT_ROLE_INTAKE", "codex:gpt-6.1-sol:high", "repository"},
+		{"correction", "claude", "claude-opus-5-5", "high", "AGENT_TIER_STRONG", "claude:claude-opus-5-5:high", "repository"},
 	}
 	if withProfile {
 		wantRoles[3] = role{"resolver", "codex", "resolver", "high", "AGENT_ROLE_RESOLVER", "codex:resolver:high", "profile:daily"}

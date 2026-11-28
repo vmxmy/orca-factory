@@ -14,6 +14,7 @@ import (
 
 	"github.com/vmxmy/orca-factory/driver/internal/github"
 	"github.com/vmxmy/orca-factory/driver/internal/machine"
+	"github.com/vmxmy/orca-factory/driver/internal/modelhealth"
 	"github.com/vmxmy/orca-factory/driver/internal/orca"
 	"github.com/vmxmy/orca-factory/driver/internal/runx"
 	"github.com/vmxmy/orca-factory/driver/internal/task"
@@ -386,7 +387,7 @@ func TestCorrectionCommands(t *testing.T) {
 		t.Setenv(key, "test-hook-value")
 	}
 	t.Setenv("CORRECTION_TEST_ENV", "preserved")
-	c := Commands{Run: func(_ context.Context, s runx.Spec) ([]byte, error) {
+	c := Commands{CorrectionCandidates: []modelhealth.Ref{{Agent: "claude", Model: "claude-opus-5-5", Effort: "high"}}, Run: func(_ context.Context, s runx.Spec) ([]byte, error) {
 		if s.Path != "claude" || len(s.Args) != 14 || s.Args[0] != "-p" || !strings.Contains(s.Args[1], target) || s.Timeout != 10*time.Minute || s.Dir != repo {
 			t.Fatalf("invalid correction invocation: path=%q args=%q dir=%q timeout=%v", s.Path, s.Args, s.Dir, s.Timeout)
 		}

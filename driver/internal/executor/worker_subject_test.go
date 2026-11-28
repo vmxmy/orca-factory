@@ -14,6 +14,7 @@ import (
 
 	"github.com/vmxmy/orca-factory/driver/internal/logx"
 	"github.com/vmxmy/orca-factory/driver/internal/machine"
+	"github.com/vmxmy/orca-factory/driver/internal/modelhealth"
 	"github.com/vmxmy/orca-factory/driver/internal/orca"
 	"github.com/vmxmy/orca-factory/driver/internal/runx"
 )
@@ -73,7 +74,7 @@ func TestCorrectionPromptCarriesWorkerReport(t *testing.T) {
 					t.Fatalf("correction cause=%q want=%q", request.Cause, wantCauses[index])
 				}
 				var prompt string
-				commands := &Commands{Run: func(_ context.Context, spec runx.Spec) ([]byte, error) {
+				commands := &Commands{CorrectionCandidates: []modelhealth.Ref{{Agent: "claude", Model: "correction", Effort: "high"}}, Run: func(_ context.Context, spec runx.Spec) ([]byte, error) {
 					prompt = spec.Args[1]
 					return nil, nil
 				}}

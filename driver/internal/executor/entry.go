@@ -227,9 +227,13 @@ func repositoryExecutor(ctx context.Context, repo string) (Executor, map[string]
 	if err != nil {
 		return Executor{}, nil, err
 	}
+	correction, err := correctionCandidates(effective)
+	if err != nil {
+		return Executor{}, nil, err
+	}
 	tools := &Commands{ReviewerCommand: commands.Main, ReviewerSmallCommand: commands.Small, ReviewerSmallMaxEstimate: &maximum, InstallCommand: values[16], ModelProxyURL: proxy,
 		ReviewerCandidates: mainCandidates, ReviewerSmallCandidates: smallCandidates, StateRoot: root,
-		CorrectionCandidates: correctionCandidates(effective("AGENT_CORRECTION"), effective(config.FallbackKey("AGENT_CORRECTION")))}
+		CorrectionCandidates: correction}
 	store := map[string]string{"AGENT_ISSUE_BACKEND": values[12], "AGENT_GH_REPO": values[0], "AGENT_GH_API_URL": values[13], "AGENT_FEISHU_BASE": values[14], "AGENT_FEISHU_PROJECT": values[15]}
 	return Executor{Config: cfg, Tools: tools}, store, nil
 }

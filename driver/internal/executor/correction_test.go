@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -23,9 +24,9 @@ func TestCorrectionSessionSelectsModelFromRegistry(t *testing.T) {
 	fallback := modelhealth.Ref{Agent: "codex", Model: "gpt-6.2-astra", Effort: "high"}
 	custom := modelhealth.Ref{Agent: "codex", Model: "configured-model", Effort: "medium"}
 	for _, tc := range []struct {
-		name, primaryEnv, fallbackEnv string
-		unavailable, wantCalls        []modelhealth.Ref
-		weeklyLimit, brokenRegistry   bool
+		name, primaryEnv, fallbackEnv, wantErr string
+		unavailable, wantCalls                 []modelhealth.Ref
+		weeklyLimit, brokenRegistry            bool
 	}{
 		{name: "primary available", wantCalls: []modelhealth.Ref{primary}},
 		{name: "primary weekly limit", unavailable: []modelhealth.Ref{primary}, wantCalls: []modelhealth.Ref{fallback}},
@@ -34,10 +35,21 @@ func TestCorrectionSessionSelectsModelFromRegistry(t *testing.T) {
 		{name: "session weekly limit selects fallback next round", weeklyLimit: true, wantCalls: []modelhealth.Ref{primary, fallback}},
 		{name: "configured primary", primaryEnv: custom.String(), wantCalls: []modelhealth.Ref{custom}},
 		{name: "configured fallback", fallbackEnv: custom.String(), unavailable: []modelhealth.Ref{primary}, wantCalls: []modelhealth.Ref{custom}},
-		{name: "invalid primary uses default", primaryEnv: "invalid", wantCalls: []modelhealth.Ref{primary}},
-		{name: "invalid fallback uses default", fallbackEnv: "invalid", unavailable: []modelhealth.Ref{primary}, wantCalls: []modelhealth.Ref{fallback}},
+		{name: "invalid primary fails", primaryEnv: "invalid", wantErr: "AGENT_CORRECTION:"},
+		{name: "invalid fallback fails", fallbackEnv: "invalid", wantErr: "AGENT_CORRECTION_FALLBACK:"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			env := map[string]string{"AGENT_CORRECTION": cmp.Or(tc.primaryEnv, primary.String()), "AGENT_CORRECTION_FALLBACK": cmp.Or(tc.fallbackEnv, fallback.String())}
+			candidates, err := correctionCandidates(func(key string) string { return env[key] })
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err=%v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
 			t.Setenv("ANTHROPIC_BASE_URL", "https://inherited.invalid")
 			t.Setenv("ANTHROPIC_AUTH_TOKEN", "sentinel")
 			state := t.TempDir()
@@ -63,7 +75,7 @@ func TestCorrectionSessionSelectsModelFromRegistry(t *testing.T) {
 			writeRole(t, e.Config.Repo, "correction.md", "CORRECTION ROLE\n")
 			var calls []runx.Spec
 			limitErr := errors.New("exit status 1")
-			commands := &Commands{StateRoot: state, CorrectionCandidates: correctionCandidates(tc.primaryEnv, tc.fallbackEnv), Run: func(_ context.Context, spec runx.Spec) ([]byte, error) {
+			commands := &Commands{StateRoot: state, CorrectionCandidates: candidates, Run: func(_ context.Context, spec runx.Spec) ([]byte, error) {
 				calls = append(calls, spec)
 				if tc.weeklyLimit && len(calls) == 1 {
 					return []byte("You've hit your weekly limit"), limitErr
@@ -159,7 +171,7 @@ func TestCorrectionSessionSelectsModelFromRegistry(t *testing.T) {
 		t.Setenv("PATH", repo+string(os.PathListSeparator)+os.Getenv("PATH"))
 		capture := filepath.Join(state, "stdin")
 		t.Setenv("CAPTURE", capture)
-		commands := Commands{StateRoot: state, CorrectionCandidates: correctionCandidates(fallback.String(), "")}
+		commands := Commands{StateRoot: state, CorrectionCandidates: []modelhealth.Ref{fallback}}
 		if err := commands.Correction(context.Background(), req); err != nil {
 			t.Fatal(err)
 		}
@@ -179,7 +191,7 @@ func TestCorrectionSessionSelectsModelFromRegistry(t *testing.T) {
 		const verdict = "STALLED: 同一断言重复失败"
 		limitErr := errors.New("exit status 1")
 		calls := 0
-		commands := Commands{StateRoot: state, CorrectionCandidates: correctionCandidates(primary.String(), fallback.String()), Run: func(_ context.Context, spec runx.Spec) ([]byte, error) {
+		commands := Commands{StateRoot: state, CorrectionCandidates: []modelhealth.Ref{primary, fallback}, Run: func(_ context.Context, spec runx.Spec) ([]byte, error) {
 			calls++
 			if calls > 1 {
 				t.Fatalf("started %q after the primary wrote STALLED", spec.Path)
@@ -377,4 +389,79 @@ func TestCorrectionFallbackCandidateList(t *testing.T) {
 	if pos := slices.Index(calls[0].Args, "--model"); pos < 0 || pos+1 >= len(calls[0].Args) || calls[0].Args[pos+1] != second.Model {
 		t.Fatalf("correction args=%q, want --model %s", calls[0].Args, second.Model)
 	}
+}
+
+func TestCorrectionCandidatesFromConfig(t *testing.T) {
+	const base = "AGENT_GH_REPO=owner/repo\nAGENT_ROLE_REVIEWER_CMD='review command'\n"
+	strong := modelhealth.Ref{Agent: "claude", Model: "strong-model", Effort: "high"}
+	strongFallback := modelhealth.Ref{Agent: "codex", Model: "strong-fallback", Effort: "medium"}
+	correction := modelhealth.Ref{Agent: "codex", Model: "correction-model", Effort: "high"}
+	correctionFallback := modelhealth.Ref{Agent: "claude", Model: "correction-fallback", Effort: "low"}
+	load := func(t *testing.T, profile string) (*Commands, string, error) {
+		t.Helper()
+		home, repo := t.TempDir(), t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("AGENT_DRIVER_STATE_ROOT", t.TempDir())
+		path := filepath.Join(repo, "scripts/agent-gates/agent-graph.env")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(base+profile), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		executor, _, err := repositoryExecutor(context.Background(), repo)
+		if err != nil {
+			return nil, repo, err
+		}
+		return executor.Tools.(*Commands), repo, nil
+	}
+	t.Run("strong tier and its fallback", func(t *testing.T) {
+		commands, _, err := load(t, "AGENT_TIER_DEFAULT=codex:worker:low\nAGENT_TIER_STRONG="+strong.String()+"\nAGENT_TIER_STRONG_FALLBACK="+strongFallback.String()+"\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []modelhealth.Ref{strong, strongFallback}; !slices.Equal(commands.CorrectionCandidates, want) {
+			t.Fatalf("candidates=%v, want %v", commands.CorrectionCandidates, want)
+		}
+	})
+	t.Run("correction key wins with its own fallback", func(t *testing.T) {
+		commands, _, err := load(t, "AGENT_TIER_DEFAULT=codex:worker:low\nAGENT_TIER_STRONG="+strong.String()+"\nAGENT_TIER_STRONG_FALLBACK="+strongFallback.String()+
+			"\nAGENT_CORRECTION="+correction.String()+"\nAGENT_CORRECTION_FALLBACK="+correctionFallback.String()+"\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []modelhealth.Ref{correction, correctionFallback}; !slices.Equal(commands.CorrectionCandidates, want) {
+			t.Fatalf("candidates=%v, want %v", commands.CorrectionCandidates, want)
+		}
+	})
+	t.Run("default tier without model omits model and effort", func(t *testing.T) {
+		commands, repo, err := load(t, "AGENT_TIER_DEFAULT='codex::low'\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeRole(t, repo, "correction.md", "CORRECTION ROLE\n")
+		var calls []runx.Spec
+		commands.StateRoot = ""
+		commands.Run = func(_ context.Context, spec runx.Spec) ([]byte, error) {
+			calls = append(calls, spec)
+			return nil, nil
+		}
+		if err := commands.Correction(context.Background(), CorrectionRequest{Repo: repo, Path: filepath.Join(t.TempDir(), "correction.md"), Number: 1}); err != nil {
+			t.Fatal(err)
+		}
+		if len(calls) != 1 || len(calls[0].Args) < 4 || calls[0].Args[3] != "codex" {
+			t.Fatalf("calls=%d, want one codex session", len(calls))
+		}
+		for _, arg := range calls[0].Args {
+			if arg == "--model" || strings.Contains(arg, "model_reasoning_effort") || arg == "low" {
+				t.Fatalf("correction args=%q carry model or effort", calls[0].Args)
+			}
+		}
+	})
+	t.Run("broken correction key fails loading", func(t *testing.T) {
+		_, _, err := load(t, "AGENT_TIER_DEFAULT=codex:worker:low\nAGENT_CORRECTION=broken\n")
+		if err == nil || !strings.Contains(err.Error(), "AGENT_CORRECTION") {
+			t.Fatalf("err=%v, want AGENT_CORRECTION error", err)
+		}
+	})
 }
