@@ -1406,24 +1406,24 @@ func TestDoctorModelsUnreadablePiSettings(t *testing.T) {
 }
 
 func TestDoctorModelsValidatesWorkerTierValues(t *testing.T) {
-	for _, tc := range []struct{ chain, primary, max, role, ref string }{
-		{"default", "codex:incomplete", "", "worker_default", "codex:incomplete:"},
-		{"default max", "codex:m:low", "codex:incomplete", "worker_max", "codex:incomplete:"},
-		{"max default", "codex:m:low", "codex:incomplete", "worker_max", "codex:incomplete:"},
-		{"default a b c max", "codex:m:low", "codex:incomplete", "worker_max", "codex:incomplete:"},
+	for _, tc := range []struct{ chain, primary, max, role, ref, resolver string }{
+		{"default", "codex:incomplete", "", "worker_default", "codex:incomplete:", "codex:incomplete:"},
+		{"default max", "codex:m:low", "codex:incomplete", "worker_max", "codex:incomplete:", "codex:m:low"},
+		{"max default", "codex:m:low", "codex:incomplete", "worker_max", "codex:incomplete:", "codex:m:low"},
+		{"default a b c max", "codex:m:low", "codex:incomplete", "worker_max", "codex:incomplete:", "codex:m:low"},
 	} {
 		t.Run(tc.chain, func(t *testing.T) {
 			now := time.Now()
 			p := modelFixtureProbe(now, t.TempDir())
 			p.modelProbe = func(_ context.Context, ref modelhealth.Ref, _ string, _ modelhealth.Endpoint) modelhealth.Status {
-				if ref.Model == "incomplete" {
+				if ref.Model == "incomplete" && ref.String() != tc.resolver {
 					t.Errorf("probed invalid tier: %s", ref)
 				}
 				return modelhealth.Classify(ref, "ok", nil, now)
 			}
 			env := map[string]string{"AGENT_TIER_ESCALATE": "1", "AGENT_TIER_CHAIN": tc.chain,
 				"AGENT_TIER_DEFAULT": tc.primary, "AGENT_TIER_MAX": tc.max, "AGENT_ROLE_REVIEWER": "codex:m:low",
-				"AGENT_TIER_A": "codex:m:low", "AGENT_TIER_B": "codex:m:low", "AGENT_TIER_C": "codex:m:low", "AGENT_ROLE_INTAKE": "claude:m:low", "AGENT_ROLE_RESOLVER": "codex:m:low"}
+				"AGENT_TIER_A": "codex:m:low", "AGENT_TIER_B": "codex:m:low", "AGENT_TIER_C": "codex:m:low", "AGENT_ROLE_INTAKE": "claude:m:low"}
 			got := p.checkModels(context.Background(), []projects.Project{{Name: "A", Repository: config.Repository{Env: env}}}, nil)
 			if got.Status != "fail" {
 				t.Errorf("check = %+v", got)
@@ -1431,6 +1431,7 @@ func TestDoctorModelsValidatesWorkerTierValues(t *testing.T) {
 			rows, _ := got.Details.([]doctorModelStatus)
 			assertDoctorModel(t, rows, "A", tc.role, tc.ref, "unknown", "config_invalid")
 			assertDoctorModel(t, rows, "A", "reviewer", "codex:m:low", "ok", "probe_ok")
+			assertDoctorModel(t, rows, "A", "resolver", tc.resolver, "ok", "probe_ok")
 			if tc.role != "worker_default" {
 				assertDoctorModel(t, rows, "A", "worker_default", "codex:m:low", "ok", "probe_ok")
 			}
