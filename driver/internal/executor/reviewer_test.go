@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vmxmy/orca-factory/driver/internal/agentcli"
 	"github.com/vmxmy/orca-factory/driver/internal/config"
 	"github.com/vmxmy/orca-factory/driver/internal/modelhealth"
 	"github.com/vmxmy/orca-factory/driver/internal/runx"
@@ -250,5 +251,55 @@ func TestReviewerWithoutStateRootRecordsNothing(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
 		t.Fatalf("working directory written: %v err=%v", entries, err)
+	}
+}
+
+func TestReviewerTimeoutFollowsAgent(t *testing.T) {
+	agentcli.Configure(map[string]agentcli.Profile{
+		"slow": {Binary: "slow", ReviewArgs: []string{"--model", "{model}"}, ReviewTimeout: agentcli.ReviewTimeout(30 * time.Minute)},
+	})
+	t.Cleanup(func() { agentcli.Configure(nil) })
+	slow := modelhealth.Ref{Agent: "slow", Model: "m", Effort: "high"}
+	claude := modelhealth.Ref{Agent: "claude", Model: "claude-opus-5-5", Effort: "high"}
+	for _, tc := range []struct {
+		name       string
+		candidates []modelhealth.Ref
+		cooled     *modelhealth.Ref
+		want       time.Duration
+	}{
+		{"configured agent", []modelhealth.Ref{slow}, nil, 30 * time.Minute},
+		{"unconfigured agent", []modelhealth.Ref{claude}, nil, 10 * time.Minute},
+		{"fallback agent", []modelhealth.Ref{claude, slow}, &claude, 30 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := t.TempDir()
+			if tc.cooled != nil {
+				registry, err := modelhealth.Open(state)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := registry.Record(modelhealth.Status{Ref: *tc.cooled, State: modelhealth.Unavailable, Reason: "usage_limit", Until: time.Now().Add(time.Hour), CheckedAt: time.Now()}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			command, err := config.GenerateReviewerCommand(tc.candidates[0].String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var timeouts []time.Duration
+			c := &Commands{ReviewerCommand: command, ReviewerCandidates: tc.candidates, StateRoot: state, Run: func(_ context.Context, s runx.Spec) ([]byte, error) {
+				if s.Path == "/bin/sh" {
+					timeouts = append(timeouts, s.Timeout)
+				}
+				return []byte(`{"verdict":"green","step":"review"}`), nil
+			}}
+			c.Run = withReviewerRole(t, c.Run)
+			if _, _, err := c.Review(context.Background(), t.TempDir(), "origin/main", "HEAD", nil); err != nil {
+				t.Fatal(err)
+			}
+			if len(timeouts) != 1 || timeouts[0] != tc.want {
+				t.Fatalf("reviewer timeouts = %v; want [%v]", timeouts, tc.want)
+			}
+		})
 	}
 }

@@ -509,3 +509,44 @@ func TestProfileProbeTimeout(t *testing.T) {
 		})
 	}
 }
+
+func TestProfileReviewTimeout(t *testing.T) {
+	t.Cleanup(func() { agentcli.Configure(nil) })
+	home := t.TempDir()
+	dir := filepath.Join(home, ".config", "orca-factory")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, line string
+		want       time.Duration
+		fails      bool
+	}{
+		{"configured", "review_timeout = \"30m\"\n", 30 * time.Minute, false},
+		{"default", "", 10 * time.Minute, false},
+		{"zero", "review_timeout = \"0s\"\n", 0, true},
+		{"malformed", "review_timeout = \"abc\"\n", 0, true},
+		{"above limit", "review_timeout = \"61m\"\n", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agentcli.Configure(nil)
+			if err := os.WriteFile(filepath.Join(dir, "driver.toml"), []byte("[agents.slow]\nbinary = \"slow\"\n"+tc.line), 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := config.Load(home)
+			if tc.fails {
+				if err == nil {
+					t.Fatalf("Load(%q) succeeded; want an error", tc.line)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, ok := agentcli.Lookup("slow")
+			if !ok || p.ReviewLimit() != tc.want {
+				t.Fatalf("ReviewLimit() = %v, %t; want %v", p.ReviewLimit(), ok, tc.want)
+			}
+		})
+	}
+}
