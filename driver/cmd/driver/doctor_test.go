@@ -2064,3 +2064,47 @@ func TestDoctorIntakeFallbackEndpointFollowsAgent(t *testing.T) {
 		}
 	}
 }
+
+func TestDoctorServicePathChecksRegisteredAgents(t *testing.T) {
+	agentcli.Configure(map[string]agentcli.Profile{"antigravity": {Binary: "agy-test"}})
+	t.Cleanup(func() { agentcli.Configure(nil) })
+	servicePath := func(tools ...string) string {
+		dir := t.TempDir()
+		for _, tool := range append([]string{"go", "gh", "git", "orca"}, tools...) {
+			writeDoctorFile(t, filepath.Join(dir, tool), "#!/bin/sh\n", 0o755)
+		}
+		return dir
+	}
+	var details struct {
+		Resolved      map[string]string `json:"resolved"`
+		MissingAgents []string          `json:"missing_agents"`
+	}
+	decode := func(check healthCheck) {
+		t.Helper()
+		raw, err := json.Marshal(check.Details)
+		if err != nil {
+			t.Fatal(err)
+		}
+		details.Resolved, details.MissingAgents = nil, nil
+		if err := json.Unmarshal(raw, &details); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	onlyAgy := checkServicePath(map[string]string{"PATH": servicePath("agy-test")}, nil)
+	decode(onlyAgy)
+	if onlyAgy.Status != healthOK || details.Resolved["agy-test"] == "" {
+		t.Fatalf("only agy-test: %+v, want ok with agy-test resolved", onlyAgy)
+	}
+
+	none := checkServicePath(map[string]string{"PATH": servicePath()}, nil)
+	if none.Status != healthFail {
+		t.Fatalf("no agent CLI: %+v, want fail", none)
+	}
+
+	noCodex := checkServicePath(map[string]string{"PATH": servicePath("claude", "agy-test")}, nil)
+	decode(noCodex)
+	if noCodex.Status != healthOK || !slices.Contains(details.MissingAgents, "codex") {
+		t.Fatalf("codex missing: %+v, want ok with codex in missing_agents", noCodex)
+	}
+}

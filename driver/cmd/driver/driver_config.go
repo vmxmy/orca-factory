@@ -141,7 +141,7 @@ var configScheduler = []struct {
 
 var configServiceKeys = []string{"AGENT_ORCA_BIN", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"}
 var configProxyKeys = map[string]bool{"HTTPS_PROXY": true, "HTTP_PROXY": true}
-var configServiceTools = []string{"go", "gh", "git", "jq", "claude", "codex"}
+var configServiceTools = []string{"go", "gh", "git", "jq"}
 
 var shellAssignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 
@@ -304,7 +304,8 @@ func serviceEntries(ctx context.Context, problems *[]string) []configEntry {
 		*problems = append(*problems, "服务环境读不到（"+err.Error()+"），未列出服务变量与工具路径")
 		return nil
 	}
-	entries := make([]configEntry, 0, len(configServiceKeys)+len(configServiceTools))
+	tools := append(slices.Clone(configServiceTools), agentExecutables()...)
+	entries := make([]configEntry, 0, len(configServiceKeys)+len(tools))
 	for _, key := range configServiceKeys {
 		raw, ok := env[key]
 		entry := configEntry{Key: key, Source: sourceService, Set: ok}
@@ -319,7 +320,7 @@ func serviceEntries(ctx context.Context, problems *[]string) []configEntry {
 		}
 		entries = append(entries, entry)
 	}
-	for _, tool := range configServiceTools {
+	for _, tool := range tools {
 		entry := configEntry{Key: tool, Source: sourceService}
 		if found := lookPathIn(env["PATH"], tool); found != "" {
 			entry.Value, entry.Set = &found, true

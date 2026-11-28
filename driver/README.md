@@ -392,7 +392,7 @@ flowchart LR
 
   | 检查项 | 数据来源 | 判定 |
   | --- | --- | --- |
-  | `service_path` | 运行中服务进程的 `/proc/<MainPID>/environ` 中的 PATH | 缺 go、gh、git、orca 之一，或 claude 与 codex 都缺：fail |
+  | `service_path` | 运行中服务进程的 `/proc/<MainPID>/environ` 中的 PATH | 缺 go、gh、git、orca 之一，或登记的 agent CLI 一个都找不到：fail |
   | `version` | `scheduler.log`（含轮转）最近一条 serve 启动记录的 version；factory 本地 `origin/main` 及其提交时间 | 不一致：维护状态不是 `running`，或 `origin/main` 最新提交不到 60 分钟时 warn，否则 fail |
   | `maintenance` | `maintenance.json` 的 mode 与 updatedAt | 不是 `running`：updatedAt 在 60 分钟内 warn，否则 fail |
   | `checkouts` | 每个已接管项目检出的分支、未提交改动、落后 `origin/main` 的提交数、`FETCH_HEAD` 修改时间 | 不在 main：warn，不计算落后数；在 main 且落后：warn，最后一次 fetch 早于 30 分钟（或从未 fetch）时 fail；不干净：warn |
