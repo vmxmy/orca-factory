@@ -7,6 +7,7 @@ export type RoleId =
   | 'resolver'
   | 'resolver_top'
   | 'intake'
+  | 'correction'
 
 export type Source =
   | 'driver.toml'

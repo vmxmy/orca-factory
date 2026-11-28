@@ -207,14 +207,7 @@ func readConfigSnapshot(ctx context.Context, now time.Time) configSnapshot {
 	for _, p := range result.Eligible {
 		roles := configRepositoryRoles(p.Repository.Env, p.Repository.Sources)
 		if raw := p.Repository.Env["AGENT_ROLE_RESOLVER_TOP"]; raw != "" {
-			// doctor builds its own resolver_top row, so only config lists it here.
-			top := configRole{Role: "resolver_top", Key: "AGENT_ROLE_RESOLVER_TOP", Raw: raw, Source: "repository"}
-			top.Agent, top.Model, top.Effort = dispatchTier(raw)
-			at := slices.IndexFunc(roles, func(role configRole) bool { return role.Role == "intake" })
-			if at < 0 {
-				at = len(roles)
-			}
-			roles = slices.Insert(roles, at, top)
+			roles = withResolverTop(roles, raw)
 		}
 		for i := range roles {
 			if source, ok := p.Repository.Sources[roles[i].Key]; ok {
@@ -344,6 +337,18 @@ func proxyWithoutUserinfo(raw string) (string, bool) {
 	}
 	u.User = nil
 	return u.String(), true
+}
+
+// withResolverTop inserts the resolver_top row that doctor builds on its own,
+// keeping the contract order resolver_top, intake, correction.
+func withResolverTop(roles []configRole, raw string) []configRole {
+	top := configRole{Role: "resolver_top", Key: "AGENT_ROLE_RESOLVER_TOP", Raw: raw, Source: "repository"}
+	top.Agent, top.Model, top.Effort = dispatchTier(raw)
+	at := slices.IndexFunc(roles, func(role configRole) bool { return role.Role == "intake" || role.Role == "correction" })
+	if at < 0 {
+		at = len(roles)
+	}
+	return slices.Insert(roles, at, top)
 }
 
 // repositoryRoles is what doctor probes and the gateway reports; only config

@@ -215,6 +215,13 @@ test('routing accepts override and profile sources; scheduler and environment ke
   expect(withSource('environment', 'profile:recording')).toThrow('environment[0].source 取值未知：profile:recording')
 })
 
+test('roles accept the correction row that config lists after intake', () => {
+  const config = JSON.parse(RECORDED_GEAR_CONFIG)
+  config.repos[0].roles.push({ role: 'correction', agent: 'claude', model: 'claude-opus-5-5', effort: 'xhigh', key: 'AGENT_TIER_STRONG', raw: 'claude:claude-opus-5-5:xhigh', source: 'repository' })
+  const parsed = parseConfig(JSON.stringify(config))
+  expect(parsed.repos[0]?.roles.at(-1)?.role).toBe('correction')
+})
+
 test('不配置时自动选择绑定地址并复制 URL，非 SSH 会话打开本机浏览器', async ($, on) => {
   const { calls, clipboard, spawns, toasts } = engine(on, ran({ stdout: sampleStdout }))
   mock.env(on, { SSH_CONNECTION: '', SSH_TTY: '' })

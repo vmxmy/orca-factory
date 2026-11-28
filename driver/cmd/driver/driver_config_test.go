@@ -332,3 +332,14 @@ func TestGearRecordingIsEmbeddedInPluginSample(t *testing.T) {
 		}
 	}
 }
+
+func TestResolverTopPrecedesCorrectionWithoutIntake(t *testing.T) {
+	roles := configRepositoryRoles(map[string]string{"AGENT_TIER_DEFAULT": "codex::low"}, nil)
+	var order []string
+	for _, role := range withResolverTop(roles, "codex:gpt-6.2-astra:max") {
+		order = append(order, role.Role)
+	}
+	if got, want := strings.Join(order, " "), "worker_default resolver resolver_top correction"; got != want {
+		t.Fatalf("roles=%q, want %q", got, want)
+	}
+}
