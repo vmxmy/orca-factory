@@ -1313,7 +1313,7 @@ func TestDoctorModelsPiIntake(t *testing.T) {
 			assertDoctorModel(t, rows, "", "intake", tc.ref, "unknown", tc.reason)
 			assertDoctorModel(t, rows, "", "reviewer", "codex:m:high", "ok", "probe_ok")
 			assertDoctorModel(t, rows, "", "worker_default", "codex:m:high", "ok", "probe_ok")
-			assertDoctorModel(t, rows, "", "resolver", "codex::", "ok", "probe_ok")
+			assertDoctorModel(t, rows, "", "resolver", "codex:m:high", "ok", "probe_ok")
 		})
 	}
 }
@@ -1423,7 +1423,7 @@ func TestDoctorModelsValidatesWorkerTierValues(t *testing.T) {
 			}
 			env := map[string]string{"AGENT_TIER_ESCALATE": "1", "AGENT_TIER_CHAIN": tc.chain,
 				"AGENT_TIER_DEFAULT": tc.primary, "AGENT_TIER_MAX": tc.max, "AGENT_ROLE_REVIEWER": "codex:m:low",
-				"AGENT_TIER_A": "codex:m:low", "AGENT_TIER_B": "codex:m:low", "AGENT_TIER_C": "codex:m:low", "AGENT_ROLE_INTAKE": "claude:m:low"}
+				"AGENT_TIER_A": "codex:m:low", "AGENT_TIER_B": "codex:m:low", "AGENT_TIER_C": "codex:m:low", "AGENT_ROLE_INTAKE": "claude:m:low", "AGENT_ROLE_RESOLVER": "codex:m:low"}
 			got := p.checkModels(context.Background(), []projects.Project{{Name: "A", Repository: config.Repository{Env: env}}}, nil)
 			if got.Status != "fail" {
 				t.Errorf("check = %+v", got)

@@ -332,7 +332,7 @@ func TestWorkerTierModelUsesNamedTierFallback(t *testing.T) {
 	}
 	settings := map[string]string{"default": primary.String(), "strong": primary.String(), "max": primary.String(),
 		"AGENT_TIER_DEFAULT_FALLBACK": "codex:gpt-6.1-sol:high", "AGENT_TIER_STRONG_FALLBACK": "codex:gpt-6.1-sol:xhigh", "AGENT_TIER_MAX_FALLBACK": "codex::low"}
-	e := &Executor{Config: Config{Root: root, Tier: "default", TierSettings: settings}, Stderr: &bytes.Buffer{}}
+	e := &Executor{Config: Config{Root: root, Tier: "default", Agent: "codex", TierSettings: settings}, Stderr: &bytes.Buffer{}}
 	for tier, want := range map[string]modelhealth.Ref{"default": {Agent: "codex", Model: "gpt-6.1-sol", Effort: "high"}, "strong": {Agent: "codex", Model: "gpt-6.1-sol", Effort: "xhigh"}, "max": {Agent: "codex"}} {
 		if got := e.tierModel(tier, primary); got != want {
 			t.Errorf("%s correction model = %+v, want %+v", tier, got, want)

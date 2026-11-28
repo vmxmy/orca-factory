@@ -552,7 +552,7 @@ PR 改动命中 `AGENT_LANE2_MANUAL_GLOBS` 时走同一条复核路径（视作�
 
 尚无 PR 时，处置 Agent 返回 `open-pr`，调度器核对远端 head、按分支复用或创建 PR，再开启下一次处置等待 CI 并提交 `merge`；分支或 PR 操作失败写证据并转人，不自动重试。
 
-默认由 `driver resolve` 派发处置 Agent，提交绑定 queue/SHA 的结果后，常驻调度器在单实例锁内应用，无需人工重启。`AGENT_ROLE_RESOLVER` 可覆盖 strong 档；角色规范见 `scripts/agent-gates/roles/resolver.md`。
+默认由 `driver resolve` 派发处置 Agent，提交绑定 queue/SHA 的结果后，常驻调度器在单实例锁内应用，无需人工重启。处置档位按 `AGENT_ROLE_RESOLVER`、`AGENT_TIER_STRONG`、`AGENT_TIER_DEFAULT` 的顺序取第一个非空值，三者都空时拒绝派工；角色规范见 `scripts/agent-gates/roles/resolver.md`。
 
 监管循环遇到 `internal/infra.Transient` 瞬时错误时，保留当前派工并按 2、4、8、16 秒退避，之后每次最多等待 30 秒；连续失败的重试窗口为 5 分钟，成功推进一次后重置窗口。其他错误直接返回。窗口耗尽时，只清理最新处置回执仍处于 `pending`、`running`、`settled` 阶段的 dispatch；`result`、`applied`、`waiting` 回执的派工已释放或属于上一轮，不再停止或释放。监管进程尽力停止并释放已派出的 Agent，清理最多等待 30 秒；读取回执、停止或释放失败都会记录日志，随后带原瞬时错误退出。正常轮询仍为 15 秒，心跳间隔、调度器死亡判定和 Orca 客户端超时保持原值。
 

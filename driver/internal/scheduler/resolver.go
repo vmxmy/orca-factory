@@ -208,7 +208,8 @@ func (r *Runtime) ResolveTicket(ctx context.Context, t Ticket, snapshot []Ticket
 		tier = env[tierKey]
 	}
 	if tier == "" {
-		tierKey, tier = "", "codex"
+		tierKey = "AGENT_TIER_DEFAULT"
+		tier = env[tierKey]
 	}
 	top := t.Resolution != nil && t.Resolution.Top
 	if top {
@@ -229,7 +230,7 @@ func (r *Runtime) ResolveTicket(ctx context.Context, t Ticket, snapshot []Ticket
 	if frozen && t.Resolution.Agent != "" {
 		tier = strings.Join([]string{t.Resolution.Agent, t.Resolution.Model, t.Resolution.Effort}, ":")
 	}
-	// A tier may omit its model and effort; padding keeps "codex" a valid tier.
+	// A tier may omit its model and effort; padding keeps a bare agent a valid tier.
 	ref, err := modelhealth.Parse(tier + strings.Repeat(":", max(0, 2-strings.Count(tier, ":"))))
 	if err != nil || !resolverAgent(ref) || (top && (ref.Model == "" || ref.Effort == "")) {
 		if top {
