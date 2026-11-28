@@ -102,7 +102,7 @@ func TestRecoveredTaskWithoutDispatchReachesSchedulerMerge(t *testing.T) {
 	}
 	pr.HTMLURL = "https://example.test/pr/1"
 	l := &recoveredMergeIssues{f.tracker}
-	e := &executor.Executor{Orca: &recoveredMergeOrca{t: t}, Issues: l, GitHub: &recoveredMergePR{pr: pr}, Tools: &recoveredMergeTools{head: f.head, base: f.main}, Config: executor.Config{Repo: f.repos[0].Path, Owner: "o", Repository: "r", Unit: "executor", Terminal: "term_new", Root: root}, Now: time.Now}
+	e := &executor.Executor{Orca: &recoveredMergeOrca{t: t}, Issues: l, GitHub: &recoveredMergePR{pr: pr}, Tools: &recoveredMergeTools{head: f.head, base: f.main}, Config: executor.Config{Repo: f.repos[0].Path, Owner: "o", Repository: "r", Unit: "executor", Agent: "codex", Terminal: "term_new", Root: root}, Now: time.Now}
 	ticket := executor.Ticket{ID: "id", Identifier: "ENG-1", Title: "test", Todo: "implement", Check: "true", Scope: "feature", Lane: 1}
 	result, err := e.Start(context.Background(), ticket)
 	if err != nil {
