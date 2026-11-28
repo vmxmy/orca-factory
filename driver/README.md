@@ -731,7 +731,7 @@ doctor 跨仓库按 `agent:model` 和端点（二进制、代理、凭证、环�
 
 | 角色 | 选择位置 | 实际模型记录 |
 | --- | --- | --- |
-| worker 各档 | `Executor.tierModel`：首轮按执行器自身档，打回与恢复按所在档；旧终端只在 checkpoint `Launch` 等于本轮选中模型时复用 | executor 日志 `worker model falls back`，以及 `worker-start` 回执 |
+| worker 各档 | `Executor.tierModel`：首轮按执行器自身档，打回与恢复按所在档；旧终端只在 checkpoint `Launch` 等于本轮选中模型时复用。worker-start 被 Orca 以 `invalid_argument` 拒绝时，同一次执行内按兜底顺序换下一个未冷却的候选，每个候选只试一次，各用独立请求作用域；其他错误仍报 `worker start uncertain` | executor 日志 `worker model falls back`、`worker start rejected; trying next candidate`，以及 `worker-start` 回执 |
 | 处置 Agent、终审 | `scheduler.ResolveTicket` | 处置记录 `resolver-state` 的 agent/model/effort 与 resolver 日志 |
 | 主审查、小票审查 | `executor.Commands.Review` | executor 日志 `reviewer model falls back` |
 | 交叉复审 | `scheduler.startCrossReview` | scheduler 日志 `cross review model falls back` |

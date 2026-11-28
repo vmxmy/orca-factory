@@ -1,0 +1,45 @@
+{
+  "id": "ad02d706-1f67-400f-b54d-a70fa433b85b",
+  "ok": false,
+  "error": {
+    "code": "invalid_argument",
+    "message": "Agent antigravity model gemini-4-neon-xhigh does not support effort xhigh. Orchestration mutation request ID: 8bc5d581-c698-4052-bcab-a9325bc74825.",
+    "data": {
+      "nextSteps": [
+        "Fix the command flags or RPC params exactly as described by the error message.",
+        "Do not retry the same command unchanged."
+      ],
+      "orchestrationRequestId": "8bc5d581-c698-4052-bcab-a9325bc74825",
+      "originalCommand": [
+        "/home/laoxu/.config/orca/cli/bin/orca",
+        "orchestration",
+        "worker-start",
+        "--run",
+        "run_bb93c43ad714",
+        "--task",
+        "task_948c3b104465",
+        "--worktree",
+        "new-top-level",
+        "--repo",
+        "path:/home/laoxu/github/orca-factory",
+        "--base-branch",
+        "origin/main",
+        "--name",
+        "of692-probe-invalid",
+        "--agent",
+        "antigravity",
+        "--model",
+        "gemini-4-neon-xhigh",
+        "--effort",
+        "xhigh",
+        "--timeout-ms",
+        "60000",
+        "--json",
+        "--full"
+      ]
+    }
+  },
+  "_meta": {
+    "runtimeId": "afed89b1-2d94-4a30-9a43-4a06e155d7ae"
+  }
+}

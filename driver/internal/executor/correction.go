@@ -261,6 +261,7 @@ func (e *Executor) correct(ctx context.Context, c Config, t Ticket, result *Resu
 		// ran the configured model.
 		configured := modelhealth.Ref{Agent: agent, Model: model, Effort: effort}
 		selected := e.tierModel(tier, configured)
+		candidates := e.workerCandidates(tier, configured, selected)
 		agent, model, effort = selected.Agent, selected.Model, selected.Effort
 		launched := cmp.Or(cp.Launch, configured.String())
 		reusable := sameTier && launched == selected.String()
@@ -308,16 +309,26 @@ func (e *Executor) correct(ctx context.Context, c Config, t Ticket, result *Resu
 				}
 				// The terminal is gone: reuse the already-created child task and
 				// start it with a fresh agent under a distinct request scope.
-				freshOpts := orca.StartOptions{Run: result.RunID, Worktree: "path:" + cp.Worktree, Agent: agent, Model: model, Effort: effort}
-				freshOpts.Task = cp.Task
-				if err := e.startDispatchWithRequest(ctx, c, t, cp, freshOpts, workerRequest(t, c, cp, "worker-fallback")); err != nil {
+				err := e.startCandidates(candidates, func(ref modelhealth.Ref, attempt int) error {
+					freshOpts := orca.StartOptions{Run: result.RunID, Task: cp.Task, Worktree: "path:" + cp.Worktree, Agent: ref.Agent, Model: ref.Model, Effort: ref.Effort}
+					return e.startDispatchWithRequest(ctx, c, t, cp, freshOpts, candidateRequest(t, c, cp, "worker-fallback", attempt))
+				})
+				if err != nil {
 					return err
 				}
 				cp.Terminal = ""
 				result.DispatchID = cp.Dispatch
 				return nil
 			}
-			if err := e.startCorrectionDispatch(ctx, c, t, cp, childSpec, orca.StartOptions{Run: result.RunID, Worktree: "path:" + cp.Worktree, Agent: agent, Model: model, Effort: effort}); err != nil {
+			err = e.startCandidates(candidates, func(ref modelhealth.Ref, attempt int) error {
+				opts := orca.StartOptions{Run: result.RunID, Worktree: "path:" + cp.Worktree, Agent: ref.Agent, Model: ref.Model, Effort: ref.Effort}
+				if attempt == 0 {
+					return e.startCorrectionDispatch(ctx, c, t, cp, childSpec, opts)
+				}
+				opts.Task = cp.Task
+				return e.startDispatchWithRequest(ctx, c, t, cp, opts, candidateRequest(t, c, cp, "worker", attempt))
+			})
+			if err != nil {
 				return err
 			}
 			cp.Terminal = ""

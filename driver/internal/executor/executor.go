@@ -407,11 +407,16 @@ func (e *Executor) execute(ctx context.Context, t Ticket, restored *checkpoint, 
 		}
 		e.logger().Info("worker skills", "worker_skills", strings.Join(c.WorkerSkills, ","), "correction", cp.Corrections)
 		var first modelhealth.Ref
-		first, parkReason = e.firstDispatchModel(cmp.Or(c.Tier, "default"), modelhealth.Ref{Agent: c.Agent, Model: c.Model, Effort: c.Effort})
+		tier, configured := cmp.Or(c.Tier, "default"), modelhealth.Ref{Agent: c.Agent, Model: c.Model, Effort: c.Effort}
+		first, parkReason = e.firstDispatchModel(tier, configured)
 		if parkReason != "" {
 			return errFirstDispatchCooling
 		}
-		if err := e.startDispatch(ctx, c, t, &cp, orca.StartOptions{Run: result.RunID, Spec: workerSpec, Worktree: "new-top-level", Repo: "path:" + c.Repo, BaseBranch: baseline, Name: t.Identifier + "-" + c.Unit, Agent: first.Agent, Model: first.Model, Effort: first.Effort}); err != nil {
+		err = e.startCandidates(e.workerCandidates(tier, configured, first), func(ref modelhealth.Ref, attempt int) error {
+			opts := orca.StartOptions{Run: result.RunID, Spec: workerSpec, Worktree: "new-top-level", Repo: "path:" + c.Repo, BaseBranch: baseline, Name: t.Identifier + "-" + c.Unit, Agent: ref.Agent, Model: ref.Model, Effort: ref.Effort}
+			return e.startDispatchWithRequest(ctx, c, t, &cp, opts, candidateRequest(t, c, &cp, "worker", attempt))
+		})
+		if err != nil {
 			return err
 		}
 		taskID, result.DispatchID = cp.Task, cp.Dispatch
