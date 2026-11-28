@@ -1,12 +1,17 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/vmxmy/orca-factory/driver/internal/agentcli"
 )
 
 func TestConfigContractListsEveryRoleAndRoutingKey(t *testing.T) {
@@ -379,5 +384,52 @@ func TestCorrectionRecordingIsEmbeddedInPluginSample(t *testing.T) {
 	}
 	if !strings.Contains(string(sample), "RECORDED_CORRECTION_CONFIG: string = String.raw`"+strings.TrimSpace(string(raw))+"`") {
 		t.Fatal("panel RECORDED_CORRECTION_CONFIG differs from driver-config-json-correction.json")
+	}
+}
+
+func TestConfigListsRegisteredAgentTools(t *testing.T) {
+	t.Cleanup(func() { agentcli.Configure(nil) })
+	f := newOnboardFixture(t)
+	ledger, server := newWizardFeishuServer(t)
+	ledger.rows = []feishuFakeRow{{id: "rec1", cells: map[string]any{
+		"名称": "orca-factory", "仓库远端": "github.com/vmxmy/orca-factory", "编号前缀": "OF", "启用": true,
+	}}}
+	t.Setenv("AGENT_FEISHU_ENDPOINT", server.URL)
+	t.Setenv("AGENT_FEISHU_APP_ID", "test-app")
+	t.Setenv("AGENT_FEISHU_APP_SECRET", "test-secret")
+	writeTestFile(t, filepath.Join(f.home, ".config/orca-factory/driver.toml"),
+		"factory_root = \""+f.factory+"\"\n[agents.zz-agent]\nbinary = \"agy-test\"\n")
+	serviceBin := t.TempDir()
+	writeExecutable(t, filepath.Join(serviceBin, "agy-test"), "exit 0\n")
+	service := exec.Command("sleep", "60")
+	service.Env = []string{"PATH=" + serviceBin}
+	if err := service.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Process.Kill(); _ = service.Wait() })
+	bin := t.TempDir()
+	writeExecutable(t, filepath.Join(bin, "systemctl"), fmt.Sprintf("echo %d\n", service.Process.Pid))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	snapshot := readConfigSnapshot(context.Background(), time.Now())
+	var entries []configEntry
+	for _, e := range snapshot.Environment {
+		if e.Source == sourceService {
+			entries = append(entries, e)
+		}
+	}
+	if len(entries) < len(configServiceKeys) {
+		t.Fatalf("service entries=%+v, problems=%q", entries, snapshot.Problems)
+	}
+	tools := entries[len(configServiceKeys):]
+	keys := []string{}
+	for _, e := range tools {
+		keys = append(keys, e.Key)
+	}
+	if want := "go gh git jq claude codex agy-test"; strings.Join(keys, " ") != want {
+		t.Fatalf("tools=%q, want %q", keys, want)
+	}
+	if last := tools[len(tools)-1]; !last.Set || last.Value == nil || *last.Value != filepath.Join(serviceBin, "agy-test") {
+		t.Fatalf("agy-test entry=%+v, want resolved in service PATH", last)
 	}
 }

@@ -63,7 +63,6 @@ const doctorUsage = "Usage: orca-factory-driver doctor [--json] | doctor --boots
 var doctorChecks = []string{"service_path", "version", "maintenance", "checkouts", "sync_prs", "ledger", "launches", "orca_runtime", "host_memory", "credentials", "models"}
 
 var doctorServiceTools = []string{"go", "gh", "git", "orca"}
-var doctorAgentTools = []string{"claude", "codex"}
 var doctorCredentialNames = []string{"AGENT_FEISHU_APP_ID", "AGENT_FEISHU_APP_SECRET"}
 
 // doctorDeferredExits mark launch exits that postpone work without failing it.
@@ -298,9 +297,18 @@ func serviceEnviron(ctx context.Context) (map[string]string, error) {
 	return env, nil
 }
 
+// lookPathIn searches another process's PATH. Like exec.LookPath, a name
+// containing a separator is checked as is, the way agents are launched.
 func lookPathIn(path, name string) string {
-	for _, dir := range filepath.SplitList(path) {
-		candidate := filepath.Join(dir, name)
+	var candidates []string
+	if strings.ContainsRune(name, filepath.Separator) {
+		candidates = []string{name}
+	} else {
+		for _, dir := range filepath.SplitList(path) {
+			candidates = append(candidates, filepath.Join(dir, name))
+		}
+	}
+	for _, candidate := range candidates {
 		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
 			return candidate
 		}
@@ -308,22 +316,41 @@ func lookPathIn(path, name string) string {
 	return ""
 }
 
+// agentExecutables lists each registered agent's executable once, in agent name order.
+func agentExecutables() []string {
+	tools := []string{}
+	for _, p := range agentcli.List() {
+		if tool := p.Executable(); !slices.Contains(tools, tool) {
+			tools = append(tools, tool)
+		}
+	}
+	return tools
+}
+
 func checkServicePath(env map[string]string, envErr error) healthCheck {
 	if envErr != nil {
 		return unprobed(envErr.Error())
 	}
-	resolved, missing := map[string]string{}, []string{}
-	for _, tool := range append(slices.Clone(doctorServiceTools), doctorAgentTools...) {
+	resolved, missing, missingAgents := map[string]string{}, []string{}, []string{}
+	for _, tool := range doctorServiceTools {
 		if found := lookPathIn(env["PATH"], tool); found != "" {
 			resolved[tool] = found
-		} else if slices.Contains(doctorServiceTools, tool) {
+		} else {
 			missing = append(missing, tool)
 		}
 	}
-	if resolved["claude"] == "" && resolved["codex"] == "" {
-		missing = append(missing, "claude|codex")
+	agents := agentExecutables()
+	for _, tool := range agents {
+		if found := lookPathIn(env["PATH"], tool); found != "" {
+			resolved[tool] = found
+		} else {
+			missingAgents = append(missingAgents, tool)
+		}
 	}
-	details := map[string]any{"resolved": resolved, "missing": missing}
+	if len(missingAgents) == len(agents) {
+		missing = append(missing, strings.Join(agents, "|"))
+	}
+	details := map[string]any{"resolved": resolved, "missing": missing, "missing_agents": missingAgents}
 	if len(missing) > 0 {
 		return healthCheck{Status: healthFail, Reason: "服务 PATH 解析不到 " + strings.Join(missing, ", "), Details: details}
 	}
