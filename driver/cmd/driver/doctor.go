@@ -297,9 +297,18 @@ func serviceEnviron(ctx context.Context) (map[string]string, error) {
 	return env, nil
 }
 
+// lookPathIn searches another process's PATH. Like exec.LookPath, a name
+// containing a separator is checked as is, the way agents are launched.
 func lookPathIn(path, name string) string {
-	for _, dir := range filepath.SplitList(path) {
-		candidate := filepath.Join(dir, name)
+	var candidates []string
+	if strings.ContainsRune(name, filepath.Separator) {
+		candidates = []string{name}
+	} else {
+		for _, dir := range filepath.SplitList(path) {
+			candidates = append(candidates, filepath.Join(dir, name))
+		}
+	}
+	for _, candidate := range candidates {
 		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
 			return candidate
 		}

@@ -454,7 +454,7 @@ Driver 在本轮回收前列出全部受管仓库的 driver 工作区。解析�
 - `environment` 依次是三组：
   1. `driver.env` 的每个键，按键名排序，`secret: true`，`set` 表示值非空，**不带 `value` 字段**。
   2. 服务环境（`serviceEnviron`）里的 `AGENT_ORCA_BIN`、`HTTPS_PROXY`、`HTTP_PROXY`、`NO_PROXY`。代理地址去掉用户名和密码；不存在时 `set` 为 false、不带 `value`。这四个键即使经 `EnvironmentFile` 来自 `driver.env`，也按本组规则输出。
-  3. 在服务 `PATH` 中查找的工具：go、gh、git、jq 加登记 agent 的可执行文件名（按 agent 名排序），`value` 是找到的路径，找不到时 `set` 为 false。
+  3. 在服务 `PATH` 中查找的工具：go、gh、git、jq 加登记 agent 的可执行文件名（按 agent 名排序），`value` 是找到的路径，找不到时 `set` 为 false。`binary` 含 `/` 时直接检查该路径，不查 PATH。
 
   服务环境读不到时省略第 2、3 组，并在 `problems` 记一条。
 - `source` 取值为 `driver.toml`、`default`、`driver.env`、`agent-graph.env`、`service`、`repository` 或 `profile:<名>`；角色使用 `repository`，路由保留已有的 `agent-graph.env` 来源名。

@@ -2107,4 +2107,19 @@ func TestDoctorServicePathChecksRegisteredAgents(t *testing.T) {
 	if noCodex.Status != healthOK || !slices.Contains(details.MissingAgents, "codex") {
 		t.Fatalf("codex missing: %+v, want ok with codex in missing_agents", noCodex)
 	}
+
+	abs := filepath.Join(t.TempDir(), "agy-test")
+	writeDoctorFile(t, abs, "#!/bin/sh\n", 0o755)
+	agentcli.Configure(map[string]agentcli.Profile{"antigravity": {Binary: abs}})
+	absAgy := checkServicePath(map[string]string{"PATH": servicePath()}, nil)
+	decode(absAgy)
+	if absAgy.Status != healthOK || details.Resolved[abs] != abs {
+		t.Fatalf("absolute agy-test outside PATH: %+v, want ok with %s resolved to itself", absAgy, abs)
+	}
+
+	agentcli.Configure(map[string]agentcli.Profile{"antigravity": {Binary: filepath.Join(t.TempDir(), "missing-agy")}})
+	missingAbs := checkServicePath(map[string]string{"PATH": servicePath()}, nil)
+	if missingAbs.Status != healthFail {
+		t.Fatalf("absolute agent binary missing: %+v, want fail", missingAbs)
+	}
 }
