@@ -343,3 +343,41 @@ func TestResolverTopPrecedesCorrectionWithoutIntake(t *testing.T) {
 		t.Fatalf("roles=%q, want %q", got, want)
 	}
 }
+
+// TestCorrectionRecordingIsEmbeddedInPluginSample keeps the ziikoo-driver
+// plugin's RECORDED_CORRECTION_CONFIG identical to the recorded `config --json`
+// whose every repository lists correction right after intake.
+func TestCorrectionRecordingIsEmbeddedInPluginSample(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "testdata", "recorded", "driver-config-json-correction.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snapshot struct {
+		Repos []struct {
+			Name  string
+			Roles []struct{ Role string }
+		}
+	}
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Repos) == 0 {
+		t.Fatal("recording has no repositories")
+	}
+	for _, repo := range snapshot.Repos {
+		roles := make([]string, 0, len(repo.Roles))
+		for _, role := range repo.Roles {
+			roles = append(roles, role.Role)
+		}
+		if !strings.HasSuffix(strings.Join(roles, " "), "intake correction") {
+			t.Fatalf("%s roles=%q, want intake then correction last", repo.Name, roles)
+		}
+	}
+	sample, err := os.ReadFile(filepath.Join("..", "..", "..", ".claude", "skills", "ziikoo-driver", "test", "sample-recorded.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(sample), "RECORDED_CORRECTION_CONFIG: string = String.raw`"+strings.TrimSpace(string(raw))+"`") {
+		t.Fatal("panel RECORDED_CORRECTION_CONFIG differs from driver-config-json-correction.json")
+	}
+}
