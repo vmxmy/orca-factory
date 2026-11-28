@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -121,6 +122,29 @@ func (e *Executor) firstDispatchModel(tier string, configured modelhealth.Ref) (
 		return modelhealth.Ref{}, modelParkReason(registry, candidates, now)
 	}
 	return e.workerModelSelection(tier, configured, selected, nil), ""
+}
+
+// workerCandidates returns selected followed by the tier's later fallback
+// candidates the model registry does not mark unavailable, each once.
+func (e *Executor) workerCandidates(tier string, configured, selected modelhealth.Ref) []modelhealth.Ref {
+	candidates := []modelhealth.Ref{selected}
+	fallback, fallbackErr := config.ParseFallback(e.Config.TierSettings[config.FallbackKey("AGENT_TIER_"+strings.ToUpper(tier))])
+	registry, registryErr := modelhealth.Open(e.Config.Root)
+	all := append([]modelhealth.Ref{configured}, fallback...)
+	at := slices.IndexFunc(all, func(ref modelhealth.Ref) bool { return ref.Agent == selected.Agent && ref.Model == selected.Model })
+	if fallbackErr != nil || registryErr != nil || at < 0 {
+		return candidates
+	}
+	now := e.Now()
+	for _, ref := range all[at+1:] {
+		if ref.Model == "" {
+			ref.Effort = ""
+		}
+		if !slices.Contains(candidates, ref) && registry.Status(ref, now).State != modelhealth.Unavailable {
+			candidates = append(candidates, ref)
+		}
+	}
+	return candidates
 }
 
 func (e *Executor) workerModelSelection(tier string, configured, selected modelhealth.Ref, err error) modelhealth.Ref {

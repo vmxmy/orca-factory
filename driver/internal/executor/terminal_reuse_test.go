@@ -3,10 +3,12 @@ package executor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/vmxmy/orca-factory/driver/internal/machine"
@@ -67,6 +69,9 @@ type reuseOrca struct {
 	sequence   int
 	rejectCode string
 	handles    map[string]string
+	// startErrs fails a fresh-agent start whose model it names.
+	startErrs    map[string]error
+	lastDispatch string
 }
 
 func (o *reuseOrca) WorkerStart(ctx context.Context, request string, opts orca.StartOptions) (orca.Receipt, error) {
@@ -75,8 +80,12 @@ func (o *reuseOrca) WorkerStart(ctx context.Context, request string, opts orca.S
 	if o.rejectCode != "" && opts.Terminal != "" {
 		return nil, &orca.RejectedError{Code: o.rejectCode}
 	}
+	if err := o.startErrs[opts.Model]; err != nil && opts.Terminal == "" {
+		return nil, err
+	}
 	receipt, err := o.recoveryOrca.WorkerStart(ctx, request, opts)
 	if err == nil {
+		o.lastDispatch = receiptID(receipt, "dispatch")
 		o.sequence++
 		// Distinct dispatch per start (matching TaskList's ctx_N) keeps polling
 		// unambiguous; taskId stays whatever the base fixture echoed.
@@ -237,4 +246,72 @@ func TestCorrectionStartsFreshTerminalWhenAgentUnconfigured(t *testing.T) {
 	if len(ro.started) != 3 || ro.started[1].Terminal != "term_reuse" || last.Terminal != "" || last.Agent == "" || last.Task != ro.started[1].Task {
 		t.Fatalf("correction must fall back to a fresh agent terminal: %+v", ro.started)
 	}
+}
+
+// Orca rejects a worker start with invalid_argument when it cannot launch the
+// requested agent/model/effort; that is a definite outcome, so the same
+// execution tries the next fallback candidate once each under its own request.
+func TestWorkerStartInvalidArgumentTriesNextCandidate(t *testing.T) {
+	invalid := &orca.RejectedError{Code: "invalid_argument"}
+	primary, first := "codex:gpt-6-astra:low", "claude:claude-opus-5-5:high"
+	setup := func(t *testing.T, startErrs map[string]error) (*Executor, *reuseOrca, Ticket) {
+		e, o, _, _, _, ticket := recoveryFixture(t)
+		ro := &reuseOrca{recoveryOrca: o, startErrs: startErrs}
+		e.Orca = ro
+		e.Config.Tier = "default"
+		e.Config.Agent, e.Config.Model, e.Config.Effort = "codex", "gpt-6-astra", "low"
+		e.Config.TierSettings = map[string]string{"AGENT_TIER_DEFAULT_FALLBACK": first + " " + primary}
+		return e, ro, ticket
+	}
+	refs := func(ro *reuseOrca) []string {
+		var got []string
+		for _, s := range ro.started {
+			got = append(got, s.Agent+":"+s.Model+":"+s.Effort)
+		}
+		return got
+	}
+
+	t.Run("fallback accepted", func(t *testing.T) {
+		e, ro, ticket := setup(t, map[string]error{"gpt-6-astra": invalid})
+		result, err := e.Execute(context.Background(), ticket)
+		if err != nil || result.State.Owner != machine.OwnerMerge {
+			t.Fatalf("result=%+v err=%v", result, err)
+		}
+		if got := refs(ro); !slices.Equal(got, []string{primary, first}) {
+			t.Fatalf("worker starts = %v", got)
+		}
+		if ro.requests[0] == ro.requests[1] {
+			t.Fatalf("fallback must use a distinct request scope: %v", ro.requests)
+		}
+		cp, err := readCheckpoint(e.Config, ticket)
+		if err != nil || cp.Dispatch == "" || cp.Dispatch != ro.lastDispatch {
+			t.Fatalf("checkpoint dispatch = %+v (%v), want %q", cp, err, ro.lastDispatch)
+		}
+	})
+
+	t.Run("all rejected", func(t *testing.T) {
+		e, ro, ticket := setup(t, map[string]error{"gpt-6-astra": invalid, "claude-opus-5-5": invalid})
+		_, err := e.Execute(context.Background(), ticket)
+		if err == nil || !strings.Contains(err.Error(), "invalid_argument") || strings.Contains(err.Error(), "uncertain") {
+			t.Fatalf("err = %v", err)
+		}
+		if got := refs(ro); !slices.Equal(got, []string{primary, first}) {
+			t.Fatalf("each candidate must be tried once: %v", got)
+		}
+		cp, err := readCheckpoint(e.Config, ticket)
+		if err != nil || cp == nil || cp.Pending {
+			t.Fatalf("checkpoint = %+v (%v), want not pending", cp, err)
+		}
+	})
+
+	t.Run("other error stays uncertain", func(t *testing.T) {
+		e, ro, ticket := setup(t, map[string]error{"gpt-6-astra": errors.New("orca unreachable")})
+		_, err := e.Execute(context.Background(), ticket)
+		if err == nil || !strings.Contains(err.Error(), "worker start uncertain") {
+			t.Fatalf("err = %v", err)
+		}
+		if len(ro.started) != 1 {
+			t.Fatalf("uncertain start must not try another candidate: %v", refs(ro))
+		}
+	})
 }

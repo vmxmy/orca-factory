@@ -68,6 +68,13 @@ func IsTerminalStale(err error) bool {
 	return errors.As(err, &rejected) && (rejected.Code == "terminal_handle_stale" || rejected.Code == "agent_unconfigured")
 }
 
+// IsInvalidArgument reports a worker-start rejection of the requested
+// agent/model/effort. Orca creates no dispatch, so another candidate may start.
+func IsInvalidArgument(err error) bool {
+	var rejected *RejectedError
+	return errors.As(err, &rejected) && rejected.Code == "invalid_argument"
+}
+
 // StateError is a receipt Orca accepted but answered with a nonzero exit, such
 // as worker-release's release_unknown. Err keeps the exit's classification;
 // State is the receipt's own safe category, so logs need no raw output.

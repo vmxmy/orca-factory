@@ -79,7 +79,7 @@ func (e *Executor) startDispatchWithRequest(ctx context.Context, c Config, t Tic
 	if path := orca.ReceiptWorktree(receipt); path != "" {
 		cp.Worktree = path
 	}
-	cp.Pending = callErr != nil || cp.Task == "" || cp.Dispatch == ""
+	cp.Pending = (callErr != nil && !orca.IsInvalidArgument(callErr)) || (callErr == nil && (cp.Task == "" || cp.Dispatch == ""))
 	if err := saveCheckpoint(c, t, *cp); err != nil {
 		if callErr != nil {
 			return errors.Join(err, &unconfirmedDispatchError{cause: callErr})
@@ -87,10 +87,10 @@ func (e *Executor) startDispatchWithRequest(ctx context.Context, c Config, t Tic
 		return err
 	}
 	if callErr != nil {
-		// A terminal-reuse rejection (stale handle or no agent) is a definite
-		// outcome, not an uncertain one: pass it through so the correction can
-		// fall back to a fresh agent.
-		if orca.IsTerminalStale(callErr) {
+		// A terminal-reuse rejection (stale handle or no agent) or a rejected
+		// agent/model/effort is a definite outcome, not an uncertain one: pass
+		// it through so the caller can fall back to another start.
+		if orca.IsTerminalStale(callErr) || orca.IsInvalidArgument(callErr) {
 			return callErr
 		}
 		return fmt.Errorf("worker start uncertain; reconcile dispatch before retry: %w", safeDependencyError(callErr))
@@ -99,6 +99,27 @@ func (e *Executor) startDispatchWithRequest(ctx context.Context, c Config, t Tic
 		return errors.New("worker receipt missing task or dispatch")
 	}
 	return nil
+}
+
+// startCandidates starts with each candidate in order until Orca accepts one.
+// Only an invalid_argument rejection, which creates no dispatch, moves on.
+func (e *Executor) startCandidates(candidates []modelhealth.Ref, start func(ref modelhealth.Ref, attempt int) error) error {
+	var err error
+	for i, ref := range candidates {
+		if err = start(ref, i); !orca.IsInvalidArgument(err) {
+			return err
+		}
+		e.logger().Warn("worker start rejected; trying next candidate", "rejected", ref.String(), "remaining", len(candidates)-i-1)
+	}
+	return err
+}
+
+// candidateRequest scopes each later candidate's start apart from the first.
+func candidateRequest(t Ticket, c Config, cp *checkpoint, step string, attempt int) string {
+	if attempt > 0 {
+		step = fmt.Sprintf("%s-candidate%d", step, attempt)
+	}
+	return workerRequest(t, c, cp, step)
 }
 
 func restoreCheckpoint(c Config, t Ticket, prior *checkpoint) error {
