@@ -151,7 +151,7 @@ func (e *Executor) execute(ctx context.Context, t Ticket, restored *checkpoint, 
 		c.Unit = "executor"
 	}
 	if c.Agent == "" {
-		c.Agent = "codex"
+		return result, errors.New("executor config requires a worker agent")
 	}
 	if c.PollInterval <= 0 {
 		c.PollInterval = time.Second

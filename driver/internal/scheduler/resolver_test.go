@@ -739,7 +739,7 @@ func TestResolverRegistrationPreservesSourceBeforeFirstCheckpoint(t *testing.T) 
 	}
 	comments := evidenceComments("阶段: Agent处置\n归属: 处置Agent term=- run=source-run attempt=0")
 	l := &fakeIssues{issueComments: comments}
-	r := &Runtime{Clients: map[string]issues.Store{repo: l}, Repositories: map[string]config.Repository{repo: {Path: repo}}, Orca: &resolverStartupProbe{}}
+	r := &Runtime{Clients: map[string]issues.Store{repo: l}, Repositories: map[string]config.Repository{repo: {Path: repo, Env: map[string]string{"AGENT_TIER_DEFAULT": "codex"}}}, Orca: &resolverStartupProbe{}}
 	ticket := fromEvidence(t, Ticket{ID: "id", Identifier: "ENG-1", Repo: repo}, comments)
 	if err := r.ResolveTicket(context.Background(), ticket, nil, "new-controller", nil); err == nil {
 		t.Fatal("expected interrupted start")
@@ -853,7 +853,7 @@ func resolverRecordIn(t *testing.T, repo string, comments []task.Comment, snapsh
 	}
 	l := &fakeIssues{issueComments: comments}
 	r := &Runtime{Clients: map[string]issues.Store{repo: l}, Repositories: map[string]config.Repository{
-		repo:     {Path: repo, Env: map[string]string{"AGENT_GH_REPO": "owner/code-repo"}},
+		repo:     {Path: repo, Env: map[string]string{"AGENT_GH_REPO": "owner/code-repo", "AGENT_TIER_DEFAULT": "codex"}},
 		"/other": {Env: map[string]string{"AGENT_GH_REPO": "owner/other-repo"}},
 	}, Orca: &resolverStartupProbe{}}
 	ticket := fromEvidence(t, Ticket{ID: "id", Identifier: "ENG-1", Repo: repo}, comments)
@@ -1018,7 +1018,7 @@ func TestResolverSupervisorRetriesTransientOrcaFailure(t *testing.T) {
 			if tc.permanent {
 				oc.failure = errors.New("invalid Orca task response")
 			}
-			r := &Runtime{Clients: map[string]issues.Store{repo: ledger}, Repositories: map[string]config.Repository{repo: {Path: repo}}, Orca: oc, StateRoot: t.TempDir()}
+			r := &Runtime{Clients: map[string]issues.Store{repo: ledger}, Repositories: map[string]config.Repository{repo: {Path: repo, Env: map[string]string{"AGENT_TIER_DEFAULT": "codex"}}}, Orca: oc, StateRoot: t.TempDir()}
 			ticket := fromEvidence(t, Ticket{ID: "id", Identifier: "ENG-1", Repo: repo}, comments)
 			var logs bytes.Buffer
 			ctx := runx.WithLogger(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)))
@@ -1122,7 +1122,7 @@ func TestResolverSupervisorRetriesTransientOrcaFailureRecordedReceipt(t *testing
 			runID:         runEnvelope.Result.RunID,
 			workerReceipt: workerEnvelope.Result,
 		}
-		r := &Runtime{Clients: map[string]issues.Store{repo: ledger}, Repositories: map[string]config.Repository{repo: {Path: repo}}, Orca: oc, StateRoot: t.TempDir()}
+		r := &Runtime{Clients: map[string]issues.Store{repo: ledger}, Repositories: map[string]config.Repository{repo: {Path: repo, Env: map[string]string{"AGENT_TIER_DEFAULT": "codex"}}}, Orca: oc, StateRoot: t.TempDir()}
 		ticket := fromEvidence(t, Ticket{ID: "id", Identifier: "ENG-1", Repo: repo}, comments)
 
 		synctest.Test(t, func(t *testing.T) {
@@ -1669,4 +1669,66 @@ func TestCrossReviewKeepsModelArgumentOnRetry(t *testing.T) {
 	if err != nil || string(got) != "src/model[1m]\nsrc/mode[l]1\n" {
 		t.Fatalf("cross reviewer received %q, err=%v", got, err)
 	}
+}
+
+func TestResolverTierFallsBackToDefaultTier(t *testing.T) {
+	primary := modelhealth.Ref{Agent: "claude", Model: "m", Effort: "high"}
+	fallback := modelhealth.Ref{Agent: "codex", Model: "gpt-6-astra", Effort: "xhigh"}
+	dispatch := func(t *testing.T, env map[string]string, unavailable bool) (*resolverTierProbe, error) {
+		t.Helper()
+		repo, state := t.TempDir(), t.TempDir()
+		roles := filepath.Join(repo, "scripts", "agent-gates", "roles")
+		if err := os.MkdirAll(roles, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(roles, "resolver.md"), []byte("Resolve"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if unavailable {
+			registry, err := modelhealth.Open(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now()
+			if err := registry.Record(modelhealth.Status{Ref: primary, State: modelhealth.Unavailable, Reason: "usage_limit", Until: now.Add(time.Hour), CheckedAt: now}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		comments := evidenceComments("阶段: Agent处置\n归属: 处置Agent")
+		probe := &resolverTierProbe{stop: errors.New("stop after worker start")}
+		r := &Runtime{Clients: map[string]issues.Store{repo: &fakeIssues{issueComments: comments}}, Repositories: map[string]config.Repository{repo: {Path: repo, Env: env}}, Orca: probe, StateRoot: state}
+		ticket := fromEvidence(t, Ticket{ID: "id", Identifier: "OF-693", Repo: repo}, comments)
+		return probe, r.ResolveTicket(context.Background(), ticket, nil, "controller", nil)
+	}
+	env := map[string]string{"AGENT_TIER_DEFAULT": primary.String(), "AGENT_TIER_DEFAULT_FALLBACK": fallback.String()}
+	for _, tc := range []struct {
+		name        string
+		unavailable bool
+		want        modelhealth.Ref
+	}{
+		{"default tier", false, primary},
+		{"default tier fallback", true, fallback},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			probe, err := dispatch(t, env, tc.unavailable)
+			if !errors.Is(err, probe.stop) {
+				t.Fatalf("expected worker start probe stop, got %v", err)
+			}
+			if len(probe.starts) != 1 {
+				t.Fatalf("worker starts = %d, want 1", len(probe.starts))
+			}
+			if got := (modelhealth.Ref{Agent: probe.starts[0].Agent, Model: probe.starts[0].Model, Effort: probe.starts[0].Effort}); got != tc.want {
+				t.Errorf("worker tier = %s, want %s", got, tc.want)
+			}
+		})
+	}
+	t.Run("no tier configured", func(t *testing.T) {
+		probe, err := dispatch(t, map[string]string{}, false)
+		if err == nil || err.Error() != "invalid resolver agent tier" {
+			t.Fatalf("err = %v, want invalid resolver agent tier", err)
+		}
+		if len(probe.starts) != 0 {
+			t.Fatalf("worker starts = %d, want 0", len(probe.starts))
+		}
+	})
 }

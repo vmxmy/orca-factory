@@ -146,7 +146,7 @@ func TestGitHubIsolatedPipelineEndToEnd(t *testing.T) {
 		if parseErr != nil {
 			return parseErr
 		}
-		e := &executor.Executor{Orca: execOrca, Issues: client, GitHub: prs, Tools: e2eExecutorTools{&recoveredMergeTools{head: f.head, base: f.main}}, Config: executor.Config{Repo: repo.Path, Owner: "o", Repository: "r", Unit: "executor", Terminal: "term_new", Root: t.TempDir(), PollInterval: time.Millisecond}, Now: time.Now}
+		e := &executor.Executor{Orca: execOrca, Issues: client, GitHub: prs, Tools: e2eExecutorTools{&recoveredMergeTools{head: f.head, base: f.main}}, Config: executor.Config{Repo: repo.Path, Owner: "o", Repository: "r", Unit: "executor", Agent: "codex", Terminal: "term_new", Root: t.TempDir(), PollInterval: time.Millisecond}, Now: time.Now}
 		result, startErr := e.Start(ctx, ticket)
 		results = append(results, result)
 		return startErr

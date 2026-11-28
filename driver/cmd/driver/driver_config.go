@@ -94,19 +94,18 @@ type configEntry struct {
 // (internal/scheduler/resolver.go), intake (tierParts), correction
 // (internal/executor/correction.go) and the worker tiers.
 var configRoles = []struct {
-	role     string
-	keys     []string
-	fallback string
-	parse    func(string) (agent, model, effort string)
+	role  string
+	keys  []string
+	parse func(string) (agent, model, effort string)
 }{
-	{"worker_default", []string{"AGENT_TIER_DEFAULT"}, "", dispatchTier},
-	{"worker_strong", []string{"AGENT_TIER_STRONG"}, "", dispatchTier},
-	{"reviewer", []string{"AGENT_ROLE_REVIEWER", "AGENT_ROLE_REVIEWER_CMD"}, "", parseReviewerCommand},
-	{"reviewer_small", []string{"AGENT_ROLE_REVIEWER_SMALL", "AGENT_ROLE_REVIEWER_CMD_SMALL"}, "", parseReviewerCommand},
-	{"second_reviewer", []string{"AGENT_ROLE_SECOND_REVIEWER", "AGENT_ROLE_SECOND_REVIEWER_CMD"}, "", parseReviewerCommand},
-	{"resolver", []string{"AGENT_ROLE_RESOLVER", "AGENT_TIER_STRONG"}, "codex", dispatchTier},
-	{"intake", []string{"AGENT_ROLE_INTAKE", "AGENT_TIER_STRONG"}, "", splitTier},
-	{"correction", []string{"AGENT_CORRECTION", "AGENT_TIER_STRONG", "AGENT_TIER_DEFAULT"}, "", dispatchTier},
+	{"worker_default", []string{"AGENT_TIER_DEFAULT"}, dispatchTier},
+	{"worker_strong", []string{"AGENT_TIER_STRONG"}, dispatchTier},
+	{"reviewer", []string{"AGENT_ROLE_REVIEWER", "AGENT_ROLE_REVIEWER_CMD"}, parseReviewerCommand},
+	{"reviewer_small", []string{"AGENT_ROLE_REVIEWER_SMALL", "AGENT_ROLE_REVIEWER_CMD_SMALL"}, parseReviewerCommand},
+	{"second_reviewer", []string{"AGENT_ROLE_SECOND_REVIEWER", "AGENT_ROLE_SECOND_REVIEWER_CMD"}, parseReviewerCommand},
+	{"resolver", []string{"AGENT_ROLE_RESOLVER", "AGENT_TIER_STRONG", "AGENT_TIER_DEFAULT"}, dispatchTier},
+	{"intake", []string{"AGENT_ROLE_INTAKE", "AGENT_TIER_STRONG"}, splitTier},
+	{"correction", []string{"AGENT_CORRECTION", "AGENT_TIER_STRONG", "AGENT_TIER_DEFAULT"}, dispatchTier},
 }
 
 var configRouting = []struct{ key, fallback string }{
@@ -378,7 +377,7 @@ func configRepositoryRoles(env, sources map[string]string) []configRole {
 			roles = append(roles, role)
 			continue
 		}
-		role := configRole{Role: def.role, Raw: def.fallback, Source: sourceDefault}
+		role := configRole{Role: def.role}
 		for _, key := range def.keys {
 			if env[key] != "" {
 				role.Key, role.Raw, role.Source = key, env[key], "repository"

@@ -136,7 +136,7 @@ func TestResolverRoundRequestsWakeOnlyWithResult(t *testing.T) {
 				bodies = append(bodies, resolver.Prefix+string(raw))
 			}
 			comments := evidenceComments(bodies...)
-			r := &Runtime{StateRoot: root, Clients: map[string]issues.Store{repo: &fakeIssues{issueComments: comments}}, Repositories: map[string]config.Repository{repo: {Path: repo}}, Orca: &resolverStartupProbe{}}
+			r := &Runtime{StateRoot: root, Clients: map[string]issues.Store{repo: &fakeIssues{issueComments: comments}}, Repositories: map[string]config.Repository{repo: {Path: repo, Env: map[string]string{"AGENT_TIER_DEFAULT": "codex"}}}, Orca: &resolverStartupProbe{}}
 			ticket := fromEvidence(t, Ticket{ID: "id", Identifier: "ENG-1", Repo: repo}, comments)
 			err := r.ResolveTicket(context.Background(), ticket, nil, "controller", nil)
 			if (c.record == nil) != (err != nil) {

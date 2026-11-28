@@ -156,7 +156,7 @@ func fixture(t *testing.T, head string) (*Executor, *fakeOrca, *fakeIssues, *fak
 	for _, role := range []string{"driver-worker.md", "correction.md", "reviewer.md"} {
 		writeRole(t, repo, role, "role "+role+"\n")
 	}
-	e := &Executor{Orca: o, Issues: l, GitHub: g, Tools: tools, Config: Config{Repo: repo, Owner: "acme", Repository: "demo", Terminal: "term_exec", Unit: "executor", Root: t.TempDir()}, Now: func() time.Time { return time.Date(2026, 10, 5, 6, 0, 0, 0, time.UTC) }}
+	e := &Executor{Orca: o, Issues: l, GitHub: g, Tools: tools, Config: Config{Repo: repo, Owner: "acme", Repository: "demo", Terminal: "term_exec", Unit: "executor", Agent: "codex", Root: t.TempDir()}, Now: func() time.Time { return time.Date(2026, 10, 5, 6, 0, 0, 0, time.UTC) }}
 	ticket := Ticket{ID: "issue_one", Identifier: "ZII-861", Title: "执行器", Todo: "实现主路径", Check: "go test ./unit", Scope: "unit/*", Lane: 2}
 	return e, o, l, g, tools, ticket
 }
@@ -794,5 +794,17 @@ func TestWorkerModelLimitRedispatchesWithoutBudget(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestExecuteRequiresWorkerAgent(t *testing.T) {
+	e, o, _, _, _, ticket := fixture(t, "new-sha")
+	e.Config.Agent = ""
+	_, err := e.Execute(context.Background(), ticket)
+	if err == nil || !strings.Contains(err.Error(), "worker agent") {
+		t.Fatalf("err = %v, want missing worker agent", err)
+	}
+	if len(o.workerRequests) != 0 {
+		t.Fatalf("worker-start sent without an agent: %q", o.workerRequests)
 	}
 }
