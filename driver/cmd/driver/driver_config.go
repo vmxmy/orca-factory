@@ -188,11 +188,11 @@ func readConfigSnapshot(ctx context.Context, now time.Time) configSnapshot {
 		s.Problems = append(s.Problems, "找不到用户主目录，driver.toml、driver.env 与仓库均未读取")
 		return s
 	}
+	cfg, cfgErr := config.Load(home)
 	s.Environment = append(s.Environment, driverEnvEntries(home, &s.Problems)...)
 	s.Environment = append(s.Environment, serviceEntries(ctx, &s.Problems)...)
-	cfg, err := config.Load(home)
-	if err != nil {
-		s.Problems = append(s.Problems, "driver 配置无法加载（"+err.Error()+"），调度项与仓库未列出")
+	if cfgErr != nil {
+		s.Problems = append(s.Problems, "driver 配置无法加载（"+cfgErr.Error()+"），调度项与仓库未列出")
 		return s
 	}
 	s.Agents = agentcli.Names()
