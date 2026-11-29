@@ -16,13 +16,15 @@ import (
 	"github.com/vmxmy/orca-factory/driver/internal/merge"
 )
 
-// ciSnapshotGitHub feeds a real github.Client's MergeChecks result into a
-// merge.Snapshot, so the merge channel's decision runs on the same parsing
-// code the scheduler uses, against recorded check-runs payloads.
+// ciSnapshotGitHub feeds a real github.Client's MergeChecks and RunAttempt
+// results into a merge.Snapshot through readFailedRuns, so the merge channel's
+// decision runs on the same parsing code the scheduler uses, against recorded
+// check-runs and workflow run payloads.
 type ciSnapshotGitHub struct {
 	client      *github.Client
 	owner, repo string
 	head, main  string
+	reruns      int
 }
 
 func (g *ciSnapshotGitHub) Snapshot(ctx context.Context, _ merge.Request) (merge.Snapshot, error) {
@@ -30,13 +32,18 @@ func (g *ciSnapshotGitHub) Snapshot(ctx context.Context, _ merge.Request) (merge
 	if err != nil {
 		return merge.Snapshot{}, err
 	}
-	return merge.Snapshot{Head: g.head, Main: g.main, CIHead: g.head, CIGreen: checks.Green, CIFailed: checks.Failed, FailedChecks: checks.FailedNames, MergeableState: "clean", Behind: false}, nil
+	failedRuns, err := readFailedRuns(ctx, g.client, g.owner, g.repo, checks)
+	if err != nil {
+		return merge.Snapshot{}, err
+	}
+	return merge.Snapshot{Head: g.head, Main: g.main, CIHead: g.head, CIGreen: checks.Green, CIFailed: checks.Failed, FailedChecks: checks.FailedNames, FailedRuns: failedRuns, MergeableState: "clean", Behind: false}, nil
 }
 func (g *ciSnapshotGitHub) Squash(context.Context, merge.Request, string, string) (string, error) {
 	return "", errors.New("squash must not run for a non-ready snapshot")
 }
 func (g *ciSnapshotGitHub) RerunFailedJobs(context.Context, merge.Request, []int64) error {
-	return errors.New("rerun must not run without a workflow run id")
+	g.reruns++
+	return errors.New("rerun must not run for these snapshots")
 }
 
 func checkRunsFixture(t *testing.T, body []byte) *github.Client {
@@ -161,5 +168,78 @@ func TestMergeCIFailureCorrectionRerunsEveryFailedRun(t *testing.T) {
 		if n := requests["POST /repos/vmxmy/orca-factory/actions/runs/"+id+"/rerun-failed-jobs"]; n != 1 {
 			t.Fatalf("run %s rerun requests = %d, want 1 (all: %v)", id, n, requests)
 		}
+	}
+}
+
+// TestMergeCIFailureRunConfirmation replays 746c226's real check-runs with every
+// job failed against workflow run 46166493122, read back already rerun (attempt
+// 5): only a completed failure conclusion confirms the failure and returns
+// Correction; the recorded success (the rerun turned green between the two
+// reads) and a queued derivative keep the ticket queued and waiting. No case
+// reruns again.
+func TestMergeCIFailureRunConfirmation(t *testing.T) {
+	head := "746c22673618a98a0e3c2b246757570658336837"
+	raw, err := os.ReadFile("../../testdata/recorded/github-check-runs-actions-details.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks := strings.ReplaceAll(string(raw), `"conclusion": "success"`, `"conclusion": "failure"`)
+	run, err := os.ReadFile("../../testdata/recorded/github-actions-run-attempt.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failure := strings.ReplaceAll(string(run), `"conclusion": "success"`, `"conclusion": "failure"`)
+	queued := strings.ReplaceAll(string(run), `"status": "completed"`, `"status": "queued"`)
+	if checks == string(raw) || failure == string(run) || queued == string(run) {
+		t.Fatal("replacement did not match fixture formatting")
+	}
+	for _, tc := range []struct {
+		name, run   string
+		status      merge.Status
+		reason      string
+		corrections int
+	}{
+		{"rerun green between reads waits", string(run), merge.Waiting, "head CI failure unconfirmed; waiting to recheck: ", 0},
+		{"confirmed rerun failure returns correction", failure, merge.Correction, "head CI failed: ", 1},
+		{"queued rerun waits", queued, merge.Waiting, "head CI failure unconfirmed; waiting to recheck: ", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body := map[string]string{
+					"/repos/vmxmy/orca-factory/commits/" + head + "/check-runs": checks,
+					"/repos/vmxmy/orca-factory/commits/" + head + "/status":     `{"total_count":0,"statuses":[]}`,
+					"/repos/vmxmy/orca-factory/actions/runs/46166493122":        tc.run,
+				}[r.URL.Path]
+				if r.Method != http.MethodGet || body == "" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				if _, err := w.Write([]byte(body)); err != nil {
+					t.Error(err)
+				}
+			}))
+			t.Cleanup(server.Close)
+			client, err := github.New(github.Options{BaseURL: server.URL, Token: func(context.Context) (string, error) { return "test-secret", nil }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			gh := &ciSnapshotGitHub{client: client, owner: "vmxmy", repo: "orca-factory", head: head, main: "main"}
+			c := merge.New(gh, nil, nil, merge.NewValidations(), nil)
+			if err := c.Enqueue(merge.Request{Repository: "vmxmy/orca-factory", Number: 701}); err != nil {
+				t.Fatal(err)
+			}
+			r, err := c.Next(context.Background(), "vmxmy/orca-factory")
+			if err != nil || r.Status != tc.status || r.Corrections != tc.corrections || !strings.HasPrefix(r.Reason, tc.reason) {
+				t.Fatalf("got result=%+v err=%v, want status %s corrections %d reason prefix %q", r, err, tc.status, tc.corrections, tc.reason)
+			}
+			again, err := c.Next(context.Background(), "vmxmy/orca-factory")
+			if queued := again.Request.Number == 701; err != nil || queued != (tc.status == merge.Waiting) {
+				t.Fatalf("after %s the next round got result=%+v err=%v", tc.status, again, err)
+			}
+			if gh.reruns != 0 {
+				t.Fatalf("reruns = %d, want 0", gh.reruns)
+			}
+		})
 	}
 }

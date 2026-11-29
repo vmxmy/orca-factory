@@ -76,9 +76,11 @@ type Snapshot struct {
 type FailedRun struct {
 	ID      int64
 	Attempt int
-	// Completed is the workflow run's status == "completed"; false means a
-	// rerun was requested and its CI has not finished yet.
-	Completed bool
+	// Failed is true only when the workflow run's latest attempt completed
+	// with a failure conclusion. A run still in progress, or one that turned
+	// green after the check-runs were read, is not failed; the zero value
+	// never reruns and never escalates.
+	Failed bool
 }
 
 // GitHub supplies fresh snapshots and a head-pinned squash with authoritative
@@ -284,15 +286,21 @@ func (c *Channel) Next(ctx context.Context, repo string) (result Result, resultE
 	}
 	// notReady first reruns the failed jobs of first-attempt workflow runs and
 	// keeps waiting; a confirmed failure with nothing left to rerun escalates
-	// to Correction instead of leaving the ticket waiting forever. CI still
-	// running, or any other not-ready cause, stays Waiting.
+	// to Correction instead of leaving the ticket waiting forever. A failed
+	// check-run whose workflow run is not confirmed failed (still in progress,
+	// or green since the check-runs were read), CI still running, or any other
+	// not-ready cause stays Waiting and is read again next round.
 	notReady := func(s Snapshot, reason string) (Result, error) {
 		if !ciFailed(s) {
 			return finish(Waiting, reason)
 		}
 		for _, run := range s.FailedRuns {
-			if !run.Completed {
-				return finish(Waiting, "head CI rerun in progress: "+strings.Join(s.FailedChecks, ", "))
+			if !run.Failed {
+				unconfirmed := "head CI failure unconfirmed; waiting to recheck"
+				if len(s.FailedChecks) > 0 {
+					unconfirmed += ": " + strings.Join(s.FailedChecks, ", ")
+				}
+				return finish(Waiting, unconfirmed)
 			}
 		}
 		failure := ciFailureReason(s)

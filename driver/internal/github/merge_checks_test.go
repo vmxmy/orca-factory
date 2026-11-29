@@ -61,7 +61,8 @@ func TestMergeChecksSkippedCountsAsPass(t *testing.T) {
 // TestRecordedCheckRunsWorkflowRun replays the real check-runs of 746c226 with
 // details_url and app.slug: every GitHub Actions job points at workflow run
 // 46166493122, the GitGuardian row has no run, and the recorded run reports
-// run_attempt 5.
+// run_attempt 5. Only a completed run with a failure conclusion is a confirmed
+// failure: the recorded success and a queued derivative are not.
 func TestRecordedCheckRunsWorkflowRun(t *testing.T) {
 	head := "746c22673618a98a0e3c2b246757570658336837"
 	raw, err := os.ReadFile("../../testdata/recorded/github-check-runs-actions-details.json")
@@ -83,14 +84,15 @@ func TestRecordedCheckRunsWorkflowRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	queued := strings.ReplaceAll(string(run), `"status": "completed"`, `"status": "queued"`)
-	if queued == string(run) {
+	failure := strings.ReplaceAll(string(run), `"conclusion": "success"`, `"conclusion": "failure"`)
+	queued := strings.ReplaceAll(failure, `"status": "completed"`, `"status": "queued"`)
+	if failure == string(run) || queued == failure {
 		t.Fatal("replacement did not match fixture formatting")
 	}
 	for _, tc := range []struct {
-		body      string
-		completed bool
-	}{{string(run), true}, {queued, false}} {
+		body   string
+		failed bool
+	}{{string(run), false}, {failure, true}, {queued, false}} {
 		c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != "/repos/vmxmy/orca-factory/actions/runs/46166493122" {
 				t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
@@ -101,9 +103,9 @@ func TestRecordedCheckRunsWorkflowRun(t *testing.T) {
 				t.Error(err)
 			}
 		}, Options{})
-		attempt, completed, err := c.RunAttempt(context.Background(), "vmxmy", "orca-factory", 46166493122)
-		if err != nil || attempt != 5 || completed != tc.completed {
-			t.Fatalf("run attempt = %d completed = %v err=%v, want 5 and %v", attempt, completed, err, tc.completed)
+		attempt, failed, err := c.RunAttempt(context.Background(), "vmxmy", "orca-factory", 46166493122)
+		if err != nil || attempt != 5 || failed != tc.failed {
+			t.Fatalf("run attempt = %d failed = %v err=%v, want 5 and %v", attempt, failed, err, tc.failed)
 		}
 	}
 }

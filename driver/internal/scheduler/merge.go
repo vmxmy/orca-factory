@@ -458,20 +458,31 @@ func (a *mergeAdapter) Snapshot(ctx context.Context, _ merge.Request) (merge.Sna
 	if err != nil {
 		return merge.Snapshot{}, &merge.SnapshotError{Step: "checks", Reason: err.Error()}
 	}
-	var failedRuns []merge.FailedRun
-	if checks.Failed {
-		for _, id := range checks.FailedRuns {
-			attempt, completed, err := a.runtime.GitHub.RunAttempt(ctx, a.owner, a.repo, id)
-			if err != nil {
-				return merge.Snapshot{}, &merge.SnapshotError{Step: "run-attempt", Reason: err.Error()}
-			}
-			failedRuns = append(failedRuns, merge.FailedRun{ID: id, Attempt: attempt, Completed: completed})
-		}
+	failedRuns, err := readFailedRuns(ctx, a.runtime.GitHub, a.owner, a.repo, checks)
+	if err != nil {
+		return merge.Snapshot{}, err
 	}
 	if !*p.Mergeable {
 		p.MergeableState = "dirty"
 	}
 	return merge.Snapshot{Head: p.Head.SHA, Main: main, CIHead: p.Head.SHA, CIGreen: checks.Green, CIFailed: checks.Failed, FailedChecks: checks.FailedNames, FailedRuns: failedRuns, MergeableState: p.MergeableState, Behind: base != main}, nil
+}
+
+// readFailedRuns reads back every workflow run behind a finished CI failure,
+// so the merge channel decides on GitHub's own run_attempt and conclusion.
+func readFailedRuns(ctx context.Context, gh *github.Client, owner, repo string, checks github.CheckResult) ([]merge.FailedRun, error) {
+	if !checks.Failed || len(checks.FailedRuns) == 0 {
+		return nil, nil
+	}
+	runs := make([]merge.FailedRun, 0, len(checks.FailedRuns))
+	for _, id := range checks.FailedRuns {
+		attempt, failed, err := gh.RunAttempt(ctx, owner, repo, id)
+		if err != nil {
+			return nil, &merge.SnapshotError{Step: "run-attempt", Reason: err.Error()}
+		}
+		runs = append(runs, merge.FailedRun{ID: id, Attempt: attempt, Failed: failed})
+	}
+	return runs, nil
 }
 
 func (a *mergeAdapter) RerunFailedJobs(ctx context.Context, _ merge.Request, runIDs []int64) error {

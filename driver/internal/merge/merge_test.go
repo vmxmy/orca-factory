@@ -164,7 +164,7 @@ func TestHeadCIFailureRerunsOnceBeforeCorrection(t *testing.T) {
 	failed := func(runs ...FailedRun) Snapshot {
 		return Snapshot{Head: "head", Main: "main", CIHead: "head", MergeableState: "clean", CIFailed: true, FailedChecks: []string{"Driver lint"}, FailedRuns: runs}
 	}
-	running := Snapshot{Head: "head", Main: "main", CIHead: "head", MergeableState: "clean", FailedRuns: []FailedRun{{ID: 7, Attempt: 1, Completed: true}}}
+	running := Snapshot{Head: "head", Main: "main", CIHead: "head", MergeableState: "clean", FailedRuns: []FailedRun{{ID: 7, Attempt: 1, Failed: true}}}
 	for _, tc := range []struct {
 		name        string
 		snapshot    Snapshot
@@ -174,12 +174,12 @@ func TestHeadCIFailureRerunsOnceBeforeCorrection(t *testing.T) {
 		reruns      [][]int64
 		corrections int
 	}{
-		{"first attempt reruns and waits", failed(FailedRun{ID: 7, Attempt: 1, Completed: true}, FailedRun{ID: 8, Attempt: 2, Completed: true}), nil, Waiting, "head CI failed; rerunning failed jobs once: Driver lint", [][]int64{{7}}, 0},
-		{"rerun attempt goes to correction", failed(FailedRun{ID: 7, Attempt: 2, Completed: true}), nil, Correction, "head CI failed: Driver lint", nil, 1},
+		{"first attempt reruns and waits", failed(FailedRun{ID: 7, Attempt: 1, Failed: true}, FailedRun{ID: 8, Attempt: 2, Failed: true}), nil, Waiting, "head CI failed; rerunning failed jobs once: Driver lint", [][]int64{{7}}, 0},
+		{"rerun attempt goes to correction", failed(FailedRun{ID: 7, Attempt: 2, Failed: true}), nil, Correction, "head CI failed: Driver lint", nil, 1},
 		{"no run id goes to correction", failed(), nil, Correction, "head CI failed: Driver lint", nil, 1},
-		{"rerun error goes to correction", failed(FailedRun{ID: 7, Attempt: 1, Completed: true}), errors.New("boom"), Correction, "head CI failed: Driver lint; rerun failed: boom", [][]int64{{7}}, 1},
-		{"rerun in progress waits", failed(FailedRun{ID: 7, Attempt: 2}), nil, Waiting, "head CI rerun in progress: Driver lint", nil, 0},
-		{"another run in progress blocks rerun", failed(FailedRun{ID: 7, Attempt: 1, Completed: true}, FailedRun{ID: 8, Attempt: 2}), nil, Waiting, "head CI rerun in progress: Driver lint", nil, 0},
+		{"rerun error goes to correction", failed(FailedRun{ID: 7, Attempt: 1, Failed: true}), errors.New("boom"), Correction, "head CI failed: Driver lint; rerun failed: boom", [][]int64{{7}}, 1},
+		{"rerun in progress or green since read waits", failed(FailedRun{ID: 7, Attempt: 2, Failed: false}), nil, Waiting, "head CI failure unconfirmed; waiting to recheck: Driver lint", nil, 0},
+		{"another unconfirmed run blocks rerun", failed(FailedRun{ID: 7, Attempt: 1, Failed: true}, FailedRun{ID: 8, Attempt: 2, Failed: false}), nil, Waiting, "head CI failure unconfirmed; waiting to recheck: Driver lint", nil, 0},
 		{"unfinished CI waits without rerun", running, nil, Waiting, "head CI or mergeability not ready", nil, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -51,12 +51,15 @@ func workflowRunID(r CheckRun) (int64, bool) {
 }
 
 // RunAttempt reads a workflow run's run_attempt (1 means it was never rerun)
-// and whether its latest attempt has completed.
-func (c *Client) RunAttempt(ctx context.Context, owner, repo string, runID int64) (attempt int, completed bool, err error) {
+// and whether its latest attempt confirms the failure: completed with a
+// conclusion in checkRunFailureConclusions. A run still in progress, or one
+// that concluded success after its check-runs were read, is not failed.
+func (c *Client) RunAttempt(ctx context.Context, owner, repo string, runID int64) (attempt int, failed bool, err error) {
 	var v struct {
-		ID      int64  `json:"id"`
-		Attempt int    `json:"run_attempt"`
-		Status  string `json:"status"`
+		ID         int64  `json:"id"`
+		Attempt    int    `json:"run_attempt"`
+		Status     string `json:"status"`
+		Conclusion string `json:"conclusion"`
 	}
 	if err := c.request(ctx, http.MethodGet, repoPath(owner, repo)+"/actions/runs/"+strconv.FormatInt(runID, 10), nil, &v); err != nil {
 		return 0, false, err
@@ -64,7 +67,7 @@ func (c *Client) RunAttempt(ctx context.Context, owner, repo string, runID int64
 	if v.ID != runID || v.Attempt < 1 || v.Status == "" {
 		return 0, false, errors.New("incomplete workflow run")
 	}
-	return v.Attempt, v.Status == "completed", nil
+	return v.Attempt, v.Status == "completed" && checkRunFailureConclusions[v.Conclusion], nil
 }
 
 // checkRunFailureConclusions mirrors the terminal-failure set classified for
