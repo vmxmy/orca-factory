@@ -101,7 +101,9 @@ const (
 	// SCOPE. A worker cannot change them, so a correction would only repeat it.
 	EvWorkerScopeBlocked Event = "workerScopeBlocked"
 
-	// EvWorkerScopeExtended charges a correction after a safe scope extension.
+	// EvWorkerScopeExtended is a worker stopped only by files outside SCOPE that
+	// auto mode then approved. The work did not fail: it is redone through
+	// correction without charging a correction or escalating the tier.
 	EvWorkerScopeExtended Event = "workerScopeExtended"
 
 	// EvCorrectionStalled is the coordinator's verdict that the FAIL history
@@ -234,7 +236,7 @@ func Step(in State, ev Event, lim Limits) (State, []Effect, error) {
 			s.Phase = PhaseBranchCheck
 			fx = append(fx, "worker-release")
 		}
-	case EvWorkerFail, EvWorkerScopeExtended:
+	case EvWorkerFail:
 		if s.Phase != PhaseWorker || !s.ExecAlive {
 			return reject("没有在运行且有人接收的 worker")
 		}
@@ -253,7 +255,7 @@ func Step(in State, ev Event, lim Limits) (State, []Effect, error) {
 			s.Phase = PhaseCorrection
 			fx = append(fx, "start-coordinator-session-for-correction")
 		}
-	case EvWorkerModelUnavailable:
+	case EvWorkerModelUnavailable, EvWorkerScopeExtended:
 		if s.Phase != PhaseWorker || !s.ExecAlive {
 			return reject("没有在运行且有人接收的 worker")
 		}

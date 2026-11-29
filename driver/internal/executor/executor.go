@@ -26,6 +26,7 @@ import (
 	"github.com/vmxmy/orca-factory/driver/internal/orca"
 	"github.com/vmxmy/orca-factory/driver/internal/resolver"
 	"github.com/vmxmy/orca-factory/driver/internal/status"
+	"github.com/vmxmy/orca-factory/driver/internal/task"
 )
 
 type Orca interface {
@@ -547,9 +548,11 @@ func (e *Executor) execute(ctx context.Context, t Ticket, restored *checkpoint, 
 				if cp.MergeSpec == "" {
 					var extended bool
 					var extendErr error
+					extendedEvent := machine.EvWorkerScopeExtended
 					if c.Mode == "auto" || explicitAutoReview(c.Env, "scope") || explicitAutoReview(c.Env, "top") {
 						extended, extendErr = intake.AutoApproveWorkerScope(ctx, e.Issues, t.ID, scopeBlocked, strings.Join(c.Lane3Globs, " "), e.Now())
 					} else if os.Getenv("AGENT_WORKER_AUTO_SCOPE") == "1" {
+						extendedEvent = machine.EvWorkerFail
 						extended, extendErr = intake.ExtendWorkerScope(ctx, e.Issues, t.ID, t.Scope, scopeBlocked, strings.Join(c.Lane3Globs, " "))
 					}
 					if extendErr != nil {
@@ -561,16 +564,20 @@ func (e *Executor) execute(ctx context.Context, t Ticket, restored *checkpoint, 
 						if err != nil {
 							return result, err
 						}
-						event = machine.EvWorkerScopeExtended
+						event = extendedEvent
 					}
 				}
 			}
 		}
+		redispatch := event == machine.EvWorkerScopeExtended
 		if report.Provenance == provenanceExecutorUnstarted || report.Provenance == provenanceExecutorModel {
+			redispatch = true
 			event = machine.EvWorkerUnstarted
 			if report.Provenance == provenanceExecutorModel {
 				event = machine.EvWorkerModelUnavailable
 			}
+		}
+		if redispatch {
 			next := cp
 			next.Restarts++
 			if err = saveCheckpoint(c, t, next); err != nil {
@@ -589,6 +596,8 @@ func (e *Executor) execute(ctx context.Context, t Ticket, restored *checkpoint, 
 			corrector := e
 			if report.Provenance == provenanceExecutorModel {
 				corrector = e.modelRedo(report.Body)
+			} else if event == machine.EvWorkerScopeExtended {
+				corrector = e.scopeRedo(scopeBlocked, result.State.Corrections)
 			}
 			again, correctionErr := corrector.correct(ctx, c, t, &result, &cp, brief, failureCause, failureSummary, report, transition)
 			if correctionErr != nil {
@@ -1108,22 +1117,49 @@ func modelParkReason(registry *modelhealth.Registry, candidates []modelhealth.Re
 // running a correction session: the model, not the work, failed, and the
 // session's own model may share the exhausted account.
 func (e *Executor) modelRedo(reason string) *Executor {
+	return e.redo("上一派工因模型不可用被停止，不是实现失败：" + reason + "\n在当前分支已有工作的基础上继续完成原简报。\n")
+}
+
+// redo is e whose correction step writes note instead of running a
+// correction session, for a dispatch stopped by something other than its work.
+func (e *Executor) redo(note string) *Executor {
 	inner := e.recovery()
 	if inner == nil {
 		return e
 	}
 	redo := *e
-	redo.Recovery = modelRedoRecovery{Recovery: inner, note: "上一派工因模型不可用被停止，不是实现失败：" + reason + "\n在当前分支已有工作的基础上继续完成原简报。\n"}
+	redo.Recovery = noteRecovery{Recovery: inner, note: note}
 	return &redo
 }
 
-type modelRedoRecovery struct {
+type noteRecovery struct {
 	Recovery
 	note string
 }
 
-func (r modelRedoRecovery) Correction(_ context.Context, req CorrectionRequest) error {
+func (r noteRecovery) Correction(_ context.Context, req CorrectionRequest) error {
 	return os.WriteFile(req.Path, []byte(r.note), 0o600)
+}
+
+// scopeRedo redoes an auto-approved SCOPE extension at correction n's tier.
+// It charges no correction, so correction n's tier change, announced when
+// n began, must not be announced again.
+func (e *Executor) scopeRedo(files []string, corrections int) *Executor {
+	redo := *e.redo("SCOPE 已自动扩展：" + strings.Join(files, " ") + "。上一派工因 SCOPE 外文件停下，不是实现失败。在当前分支已有工作的基础上继续完成原简报。\n")
+	redo.Issues = settledTierIssues{Store: e.Issues, prefix: fmt.Sprintf("correction %d → 升至 ", corrections)}
+	return &redo
+}
+
+type settledTierIssues struct {
+	issues.Store
+	prefix string
+}
+
+func (s settledTierIssues) CreateComment(ctx context.Context, id, body string) (task.Comment, error) {
+	if strings.HasPrefix(body, s.prefix) {
+		return task.Comment{}, nil
+	}
+	return s.Store.CreateComment(ctx, id, body)
 }
 
 // parkModel records the model reason before releasing the ticket's ownership,

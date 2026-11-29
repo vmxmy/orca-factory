@@ -389,7 +389,9 @@ func TestWorkerScopeAutoApproveWithExplicitAutoReview(t *testing.T) {
 			t.Setenv("AGENT_WORKER_AUTO_SCOPE", "")
 			t.Setenv("HOME", t.TempDir())
 			t.Setenv("AGENT_DRIVER_STATE_ROOT", t.TempDir())
-			e, o, _, recovery, ledger, ticket := recoveryFixture(t)
+			e, o, _, _, ledger, ticket := recoveryFixture(t)
+			recovery := &redoRecovery{}
+			e.Recovery = recovery
 			repo := t.TempDir()
 			profile := filepath.Join(repo, "scripts/agent-gates/agent-graph.env")
 			if err := os.MkdirAll(filepath.Dir(profile), 0700); err != nil {
@@ -430,7 +432,7 @@ func TestWorkerScopeAutoApproveWithExplicitAutoReview(t *testing.T) {
 				}
 				return
 			}
-			if result.State.Owner != machine.OwnerMerge || result.State.Corrections != 1 || result.State.Infra != 0 || recovery.sessions != 1 || len(o.starts) != 2 {
+			if result.State.Owner != machine.OwnerMerge || result.State.Corrections != 0 || result.State.Infra != 0 || recovery.sessions != 0 || len(o.starts) != 2 {
 				t.Fatalf("auto-approved scope did not restart worker: state=%+v sessions=%d starts=%d", result.State, recovery.sessions, len(o.starts))
 			}
 			if strings.Count(comments, "扩SCOPE：worker-auto ") != 1 || !strings.Contains(store.description, "## SCOPE\nunit/change.go docs/worker.md\n") {
@@ -553,6 +555,7 @@ type redoRecovery struct {
 
 func (r *redoRecovery) ChildTask(_ context.Context, _, _, spec, _ string) (string, error) {
 	r.specs = append(r.specs, spec)
+	r.children++
 	return "child_task", nil
 }
 

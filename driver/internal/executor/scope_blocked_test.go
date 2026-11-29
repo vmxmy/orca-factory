@@ -94,7 +94,9 @@ func TestWorkerScopeBlockedAutoRule(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("AGENT_WORKER_AUTO_SCOPE", "")
-			e, o, tools, recovery, ledger, ticket := recoveryFixture(t)
+			e, o, tools, _, ledger, ticket := recoveryFixture(t)
+			recovery := &redoRecovery{}
+			e.Recovery = recovery
 			t.Setenv("HOME", t.TempDir())
 			t.Setenv("AGENT_DRIVER_STATE_ROOT", t.TempDir())
 			repo := t.TempDir()
@@ -150,16 +152,56 @@ func TestWorkerScopeBlockedAutoRule(t *testing.T) {
 				return
 			}
 			wantScope := "unit/change.go " + docs
-			if !strings.Contains(store.description, "## SCOPE\n"+wantScope+"\n") || result.State.Corrections != 1 || recovery.sessions != 1 || recovery.children != 1 || len(o.starts) != 2 || result.State.Infra != 0 {
+			if !strings.Contains(store.description, "## SCOPE\n"+wantScope+"\n") || result.State.Corrections != 0 || recovery.sessions != 0 || recovery.children != 1 || len(o.starts) != 2 || result.State.Infra != 0 {
 				t.Fatalf("auto request did not extend scope and enter correction: face=%q state=%+v sessions=%d", store.description, result.State, recovery.sessions)
+			}
+			if len(o.workerRequests) != 2 || o.workerRequests[0] == o.workerRequests[1] {
+				t.Fatalf("scope redispatch reused request id: %q", o.workerRequests)
 			}
 			if strings.Count(comments, "扩SCOPE：worker-auto ") != 1 || strings.Contains(comments, "Agent处置: ") || !strings.Contains(comments, "路径："+docs) {
 				t.Fatalf("audit or ownership: %q", comments)
 			}
 			spec, err := os.ReadFile(filepath.Join(e.Config.Root, e.Config.Repository, ticket.Identifier, "gate.spec"))
-			if err != nil || !strings.Contains(string(spec), "SCOPE: "+wantScope+"\n") || !strings.Contains(recovery.requests[0].Brief, "SCOPE: "+wantScope+"\n") || tools.gateCalls != 1 || tools.reviewCalls != 1 {
+			if err != nil || !strings.Contains(string(spec), "SCOPE: "+wantScope+"\n") || !strings.Contains(recovery.specs[0], "SCOPE: "+wantScope+"\n") || !strings.Contains(recovery.specs[0], "SCOPE 已自动扩展："+docs+"。上一派工因 SCOPE 外文件停下，不是实现失败。在当前分支已有工作的基础上继续完成原简报。") || tools.gateCalls != 1 || tools.reviewCalls != 1 {
 				t.Fatalf("scope propagation or gates: spec=%q err=%v", spec, err)
 			}
 		})
+	}
+}
+
+// An auto-approved SCOPE extension after an escalated correction redoes the
+// work at that correction's tier without announcing the escalation again.
+func TestScopeExtendedAfterEscalationKeepsTier(t *testing.T) {
+	t.Setenv("AGENT_WORKER_AUTO_SCOPE", "")
+	e, o, _, _, ledger, ticket := recoveryFixture(t)
+	recovery := &redoRecovery{}
+	e.Recovery = recovery
+	e.Config.Mode = "auto"
+	e.Config.Escalate = "1"
+	e.Config.Tier = "default"
+	e.Config.Agent, e.Config.Model, e.Config.Effort = "codex", "gpt-6-astra", "low"
+	e.Config.TierSettings = map[string]string{"strong": "codex:gpt-6-astra:medium"}
+	ticket.Scope = "unit/change.go"
+	e.Issues = &scopeIssues{budgetIssues: ledger, description: "## LANE 预判\n2\n\n## SCOPE\nunit/change.go\n\n## CHECK\ngo test ./unit\n"}
+	o.starts = []orca.StartOptions{{Task: "task_one"}}
+	o.failFirst = true
+	o.failBody = "SCOPE-BLOCKED: docs/system-manual.md"
+	restored := &checkpoint{Run: "run_one", Task: "task_one", Dispatch: "ctx_one", Worktree: "/original/worktree", Corrections: 1}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	result, err := e.execute(ctx, ticket, restored, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, comment := range ledger.comments {
+		if strings.Contains(comment, " → 升至 ") {
+			t.Fatalf("scope redo announced a tier change again: %q", comment)
+		}
+	}
+	if result.State.Corrections != 1 || recovery.sessions != 0 || len(o.starts) != 2 {
+		t.Fatalf("scope redo charged a correction or opened a session: state=%+v sessions=%d starts=%d", result.State, recovery.sessions, len(o.starts))
+	}
+	if redo := o.starts[len(o.starts)-1]; redo.Agent != "codex" || redo.Model != "gpt-6-astra" || redo.Effort != "medium" {
+		t.Fatalf("scope redo left correction 1's tier: %+v", redo)
 	}
 }
