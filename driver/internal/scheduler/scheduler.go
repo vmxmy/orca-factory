@@ -164,6 +164,7 @@ type Scheduler struct {
 	// keyed by repository and identifier; a restart starts them over.
 	reapFailures   map[string]reapStreak
 	reapHeld       bool
+	reapRound      uint64
 	runtimePending map[string]Ticket
 	// relaunchedAt restarts the registration grace of a reservation whose
 	// launch succeeded only after an Orca outage; its claim time is older.
@@ -338,6 +339,7 @@ func (s *Scheduler) Tick(ctx context.Context) (tickErr error) {
 		return &snapshotError{reason: reason, err: err}
 	}
 	snapshot = true
+	s.reapRound++
 	s.dropIdleRetired(tickets)
 	// Without a tracked repository no automation read runs, so no outage is timed.
 	if len(s.Repositories) == 0 {

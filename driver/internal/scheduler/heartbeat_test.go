@@ -149,8 +149,27 @@ func TestReapFailuresHoldClaims(t *testing.T) {
 	round(17*time.Minute, false, "INFO claims resumed: dead process reaps recovered", candidate, first)
 	round(18*time.Minute, false, "", candidate, first, second)
 	round(33*time.Minute, true, "WARN claims held: dead process reaps keep failing [OF-1 OF-2]", candidate, first, second)
+	notified := []string{"a/OF-1@08:00:00: abandon 超时", "b/OF-2@08:00:00: abandon 超时"}
+	if !slices.Equal(b.notified, notified) {
+		t.Fatalf("notified=%q, want %q", b.notified, notified)
+	}
 	b.recovered["OF-2"] = true
 	round(34*time.Minute, false, "INFO claims resumed: dead process reaps recovered", candidate, first, second)
+	delete(b.recovered, "OF-2")
+	round(35*time.Minute, false, "", candidate, first, second)
+	s.orcaRuntime.Paused = true
+	now = start.Add(36 * time.Minute)
+	b.tickets = []Ticket{candidate, first}
+	if err := s.Tick(context.Background()); !errors.Is(err, errOrcaRuntimePaused) {
+		t.Fatalf("paused tick err=%v, want %v", err, errOrcaRuntimePaused)
+	}
+	s.clearOrcaRuntime()
+	round(52*time.Minute, false, "", candidate, first, second)
+	round(67*time.Minute, true, "WARN claims held: dead process reaps keep failing [OF-1 OF-2]", candidate, first, second)
+	notified = append(notified, "b/OF-2@08:35:00: abandon 超时")
+	if !slices.Equal(b.notified, notified) {
+		t.Fatalf("notified=%q, want %q", b.notified, notified)
+	}
 }
 
 func TestReapFailureKeepsUnderlyingError(t *testing.T) {
