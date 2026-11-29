@@ -65,9 +65,40 @@ func (s *Scheduler) heartbeat(ctx context.Context, t Ticket, problems *[]error) 
 // the repository chat hears about it once.
 const reapFailureNotifyAfter = 15 * time.Minute
 
+// reapHoldTickets is how many tickets, across repositories, must keep failing
+// reaps for reapFailureNotifyAfter before new claims stop.
+const reapHoldTickets = 2
+
 type reapStreak struct {
 	since    time.Time
 	notified bool
+	// holdSince restarts after a round without this ticket's reap failure.
+	holdSince time.Time
+	round     uint64
+}
+
+// reapHold reports whether this round's reap failures stop new claims. A
+// ticket without a reap failure this round does not count and restarts its
+// hold timing when it fails again: ended, cancelled, reassigned or vanished
+// tickets no longer count. It removes no streak; only heartbeat clears the
+// notification record.
+func (s *Scheduler) reapHold() bool {
+	var stuck []string
+	for key, streak := range s.reapFailures {
+		if streak.round == s.reapRound && s.clock().Sub(streak.holdSince) >= reapFailureNotifyAfter {
+			_, identifier, _ := strings.Cut(key, "\x00")
+			stuck = append(stuck, identifier)
+		}
+	}
+	held := len(stuck) >= reapHoldTickets
+	if held && !s.reapHeld {
+		slices.Sort(stuck)
+		s.logger().Warn("claims held: dead process reaps keep failing", "tickets", stuck)
+	} else if !held && s.reapHeld {
+		s.logger().Info("claims resumed: dead process reaps recovered")
+	}
+	s.reapHeld = held
+	return held
 }
 
 func (s *Scheduler) reapFailed(ctx context.Context, key string, t Ticket, reapErr error) {
@@ -76,6 +107,10 @@ func (s *Scheduler) reapFailed(ctx context.Context, key string, t Ticket, reapEr
 	if !ok {
 		streak.since = now
 	}
+	if !ok || streak.round+1 < s.reapRound {
+		streak.holdSince = now
+	}
+	streak.round = s.reapRound
 	if !streak.notified && now.Sub(streak.since) >= reapFailureNotifyAfter {
 		if notifier, ok := s.Backend.(interface {
 			NotifyReapFailure(context.Context, Ticket, time.Time, error) error
