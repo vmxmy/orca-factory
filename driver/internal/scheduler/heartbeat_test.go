@@ -214,7 +214,7 @@ func TestReapFailureNoticeRedactsCredentials(t *testing.T) {
 	now := time.Date(2026, 11, 29, 1, 0, 0, 0, time.UTC)
 	rt := &Runtime{Now: func() time.Time { return now }}
 	ticket := Ticket{Identifier: "OF-695", Repo: "/repo"}
-	reapErr := errors.New("orca terminal close: Bearer SECRET1 failed; clone https://bot:SECRET2@git.example/r; token ghp_SECRET3")
+	reapErr := errors.New(`orca terminal close: Bearer SECRET1 failed; clone https://bot:SECRET2@git.example/r; token ghp_SECRET3; GET https://example.invalid/api?access_token=SECRET4&x=1; body {"app_secret":"SECRET5"}; password=SECRET6; Cookie: session=SECRET7; t-g1044SECRET8abcdefghijklmnop`)
 	if err := rt.NotifyReapFailure(context.Background(), ticket, now.Add(-16*time.Minute), reapErr); err != nil {
 		t.Fatalf("NotifyReapFailure: %v", err)
 	}
@@ -223,12 +223,12 @@ func TestReapFailureNoticeRedactsCredentials(t *testing.T) {
 	if len(texts) != 1 {
 		t.Fatalf("sent %q, want exactly one message", texts)
 	}
-	for _, want := range []string{"OF-695", "16 分钟", "[REDACTED]", "dead process reap failed"} {
+	for _, want := range []string{"OF-695", "16 分钟", "[REDACTED]", "dead process reap failed", "orca terminal close"} {
 		if !strings.Contains(texts[0], want) {
 			t.Errorf("notice %q lacks %q", texts[0], want)
 		}
 	}
-	for _, secret := range []string{"SECRET1", "SECRET2", "SECRET3"} {
+	for _, secret := range []string{"SECRET1", "SECRET2", "SECRET3", "SECRET4", "SECRET5", "SECRET6", "SECRET7", "SECRET8"} {
 		if strings.Contains(texts[0], secret) {
 			t.Errorf("notice %q leaks %q", texts[0], secret)
 		}

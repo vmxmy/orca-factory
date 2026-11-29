@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"log/slog"
 	"os/exec"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/vmxmy/orca-factory/driver/internal/config"
 	"github.com/vmxmy/orca-factory/driver/internal/feishu"
@@ -222,11 +224,30 @@ func sendNoticeText(ctx context.Context, env map[string]string, text string) (bo
 	return true, sender.SendText(ctx, chat, text)
 }
 
+var noticeURL = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s"'<>]*`)
+var noticeField = regexp.MustCompile(`(?i)([a-z0-9_.-]*(?:token|secret|passw|pwd|key|auth|credential|cookie|session|sig)[a-z0-9_.-]*["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;&"'<>]+)`)
+var noticeOpaque = regexp.MustCompile(`[A-Za-z0-9_+/=-]{24,}`)
+
+// noticeError keeps credentials out of chat text: URLs go whole, since a
+// path or query can carry a token, and so do secret-named values and long
+// opaque strings. The full error stays in the journal.
+func noticeError(err error) string {
+	text := runx.RedactDiagnostic(err.Error())
+	text = noticeURL.ReplaceAllString(text, "[REDACTED]")
+	text = noticeField.ReplaceAllString(text, "${1}[REDACTED]")
+	return noticeOpaque.ReplaceAllStringFunc(text, func(s string) string {
+		if strings.ContainsAny(s, "0123456789") && strings.IndexFunc(s, unicode.IsLetter) >= 0 {
+			return "[REDACTED]"
+		}
+		return s
+	})
+}
+
 // NotifyReapFailure tells the ticket's repository chat that its dead process
 // has resisted reaping since since. Without a chat it counts as sent.
 func (r *Runtime) NotifyReapFailure(ctx context.Context, t Ticket, since time.Time, reapErr error) error {
 	text := fmt.Sprintf("%s 回收死进程连续失败：自 %s 起已 %d 分钟，最后一次错误：%s。执行器已判死但回收失败，票保持原状，调度器每轮重试；请查 journalctl --user -u orca-factory-driver.service 里的 dead process reap failed。",
-		t.Identifier, since.Format("2006-01-02 15:04:05 MST"), int(r.clock().Sub(since).Minutes()), runx.RedactDiagnostic(reapErr.Error()))
+		t.Identifier, since.Format("2006-01-02 15:04:05 MST"), int(r.clock().Sub(since).Minutes()), noticeError(reapErr))
 	sent, err := sendNoticeText(ctx, r.Repositories[t.Repo].Env, text)
 	if !sent && err == nil {
 		slog.Warn("reap failure notice skipped: AGENT_FEISHU_NOTIFY_CHAT is empty", "ticket", t.Identifier, "repo", t.Repo)
