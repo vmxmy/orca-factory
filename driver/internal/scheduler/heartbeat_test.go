@@ -1,9 +1,12 @@
 package scheduler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -67,6 +70,7 @@ type livenessBackend struct {
 	reaped    []string
 	notifyErr error
 	notified  []string
+	recovered map[string]bool
 }
 
 func (f *livenessBackend) NotifyReapFailure(_ context.Context, t Ticket, since time.Time, err error) error {
@@ -79,7 +83,74 @@ func (f *livenessBackend) Liveness(context.Context, Ticket) (orca.Liveness, erro
 }
 func (f *livenessBackend) ReapDead(_ context.Context, t Ticket) error {
 	f.reaped = append(f.reaped, t.Identifier)
+	if f.recovered[t.Identifier] {
+		return nil
+	}
 	return f.reapErr
+}
+
+func TestReapFailuresHoldClaims(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	start := time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC)
+	now := start
+	b := &livenessBackend{verdict: orca.LivenessDead, reapErr: errors.New("abandon 超时"), recovered: map[string]bool{}}
+	s := setup(&b.fakeBackend)
+	s.Backend = b
+	s.Now = func() time.Time { return now }
+	candidate := Ticket{ID: "candidate", Identifier: "OF-9", Repo: "b", Candidate: true, CreatedAt: start}
+	first := Ticket{ID: "first", Identifier: "OF-1", Repo: "a", Owner: machine.OwnerExecutor, Attempt: 1, Terminal: "term-1", UpdatedAt: start}
+	second := Ticket{ID: "second", Identifier: "OF-2", Repo: "b", Owner: machine.OwnerExecutor, Attempt: 1, Terminal: "term-2", UpdatedAt: start}
+	round := func(at time.Duration, wantHeld bool, wantLog string, tickets ...Ticket) {
+		t.Helper()
+		now = start.Add(at)
+		b.tickets = tickets
+		b.actions, b.reaped = nil, nil
+		claimed, held := false, false
+		logs := []string{}
+		var out bytes.Buffer
+		s.Logger = slog.New(slog.NewJSONHandler(&out, nil))
+		if err := s.Tick(context.Background()); err == nil || !strings.Contains(err.Error(), "dead process reap failed") {
+			t.Fatalf("at %v: tick err=%v, want the reap failure", at, err)
+		}
+		for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+			var row map[string]any
+			if err := json.Unmarshal([]byte(line), &row); err != nil {
+				t.Fatal(err)
+			}
+			if row["event"] == "skip" && row["reason"] == "reap" && row["ticket_id"] == "candidate" {
+				held = true
+			}
+			if msg, _ := row["msg"].(string); strings.HasPrefix(msg, "claims ") {
+				line := fmt.Sprint(row["level"], " ", msg)
+				if tickets, ok := row["tickets"]; ok {
+					line += fmt.Sprint(" ", tickets)
+				}
+				logs = append(logs, line)
+			}
+		}
+		for _, a := range b.actions {
+			claimed = claimed || a.Kind == Claim
+		}
+		if held != wantHeld || claimed == wantHeld {
+			t.Fatalf("at %v: held=%v claimed=%v actions=%v, want held=%v", at, held, claimed, b.actions, wantHeld)
+		}
+		if len(b.reaped) != len(tickets)-1 {
+			t.Fatalf("at %v: reaped=%v, want every owned ticket retried", at, b.reaped)
+		}
+		if got := strings.Join(logs, "; "); got != wantLog {
+			t.Fatalf("at %v: logs=%q, want %q", at, got, wantLog)
+		}
+	}
+
+	round(0, false, "", candidate, first, second)
+	round(15*time.Minute-time.Second, false, "", candidate, first, second)
+	round(15*time.Minute, true, "WARN claims held: dead process reaps keep failing [OF-1 OF-2]", candidate, first, second)
+	round(16*time.Minute, true, "", candidate, first, second)
+	round(17*time.Minute, false, "INFO claims resumed: dead process reaps recovered", candidate, first)
+	round(18*time.Minute, false, "", candidate, first, second)
+	round(33*time.Minute, true, "WARN claims held: dead process reaps keep failing [OF-1 OF-2]", candidate, first, second)
+	b.recovered["OF-2"] = true
+	round(34*time.Minute, false, "INFO claims resumed: dead process reaps recovered", candidate, first, second)
 }
 
 func TestReapFailureKeepsUnderlyingError(t *testing.T) {

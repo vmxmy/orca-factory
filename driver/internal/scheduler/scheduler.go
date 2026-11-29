@@ -163,6 +163,7 @@ type Scheduler struct {
 	// reapFailures holds each ticket's continuous dead-process reap failures,
 	// keyed by repository and identifier; a restart starts them over.
 	reapFailures   map[string]reapStreak
+	reapHeld       bool
 	runtimePending map[string]Ticket
 	// relaunchedAt restarts the registration grace of a reservation whose
 	// launch succeeded only after an Orca outage; its claim time is older.
@@ -623,6 +624,7 @@ func (s *Scheduler) Tick(ctx context.Context) (tickErr error) {
 		}
 	}
 	lap("dispatch")
+	reapHeld := s.reapHold()
 	// A merge correction launches an executor terminal, so a paused runtime
 	// holds the merge lane too.
 	if merger, ok := s.Backend.(interface {
@@ -718,6 +720,8 @@ func (s *Scheduler) Tick(ctx context.Context) (tickErr error) {
 			reason = "scope"
 		case memoryHeld:
 			reason = "memory"
+		case reapHeld:
+			reason = "reap"
 		case !takeToken():
 			reason = "token"
 		}
