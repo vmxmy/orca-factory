@@ -160,7 +160,10 @@ type Scheduler struct {
 	// Each continuous pause can trigger one successful notification.
 	memoryPausedSince time.Time
 	memoryNotified    bool
-	runtimePending    map[string]Ticket
+	// reapFailures holds each ticket's continuous dead-process reap failures,
+	// keyed by repository and identifier; a restart starts them over.
+	reapFailures   map[string]reapStreak
+	runtimePending map[string]Ticket
 	// relaunchedAt restarts the registration grace of a reservation whose
 	// launch succeeded only after an Orca outage; its claim time is older.
 	relaunchedAt map[string]time.Time

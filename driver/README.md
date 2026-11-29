@@ -197,7 +197,7 @@ worker 运行期有两道看守，都由 `driver exec` 读取环境变量，缺�
 3. `uncertain`（心跳没有 `exited: true`、新鲜但 pid 不存在，或心跳过期但 pid 存在）：调度器只记录，不重派。pid 复用、时钟漂移或心跳目录不可写都可能造成。不要删除心跳文件：删除后调度器回到终端与派工证据，残留终端或 active 派工会让票一直等待，也失去随后判 `dead` 的证据。
    - 心跳新鲜但 pid 不存在：执行器和处置流程返回前会写 `exited: true`，有此标记时当轮判 `dead`，按第 2 步回收。没有此标记时保留心跳，超时后下一轮判 `dead`；旧版本、强杀或退出标记写入失败均按此规则处理。标记写入失败会记录 `executor heartbeat finish` 或 `resolver heartbeat finish` 错误，不改变退出码。
    - 心跳过期但 pid 存在：用 `ps -p <pid> -o args=` 核对。是卡住的 `driver exec` 或 `driver resolve` 时结束该进程，下一轮判 `dead` 回收。pid 已被其他进程复用时，心跳不会再变为 `dead`；人工按第 2 步对该 Run 执行 `worker-abandon` 并关闭残留终端，之后再删除心跳。
-4. 回收失败时日志出现 `dead process reap failed`，票保持原状，下一轮重试。
+4. 回收失败时日志出现 `dead process reap failed`，票保持原状，下一轮重试。同一张票回收连续失败满 15 分钟，调度器向该仓库的飞书通知群发一次通知；回收成功或不再判死后清零。
 5. 阈值调整：给 `driver serve` 设置 `AGENT_HEARTBEAT_TIMEOUT_MINUTES`（整数分钟，默认 5）。
 6. 没有心跳文件的在途执行器（升级前启动的）仍按终端与派工证据判断，不会被误判为 `dead`。
 

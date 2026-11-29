@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -58,9 +59,16 @@ func TestExitedBeatIsDeadBeforeTimeout(t *testing.T) {
 
 type livenessBackend struct {
 	fakeBackend
-	verdict orca.Liveness
-	reapErr error
-	reaped  []string
+	verdict   orca.Liveness
+	reapErr   error
+	reaped    []string
+	notifyErr error
+	notified  []string
+}
+
+func (f *livenessBackend) NotifyReapFailure(_ context.Context, t Ticket, since time.Time, err error) error {
+	f.notified = append(f.notified, t.Repo+"/"+t.Identifier+"@"+since.Format(time.TimeOnly)+": "+err.Error())
+	return f.notifyErr
 }
 
 func (f *livenessBackend) Liveness(context.Context, Ticket) (orca.Liveness, error) {
@@ -89,6 +97,61 @@ func TestReapFailureKeepsUnderlyingError(t *testing.T) {
 	if !errors.Is(problems[0], reapErr) {
 		t.Errorf("reap error does not wrap underlying error: %v", problems[0])
 	}
+}
+
+func TestReapFailureStreakNotifies(t *testing.T) {
+	start := time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC)
+	now := start
+	b := &livenessBackend{verdict: orca.LivenessDead, reapErr: errors.New("abandon 超时")}
+	s := setup(&b.fakeBackend)
+	s.Backend = b
+	s.Now = func() time.Time { return now }
+	first := Ticket{Identifier: "OF-1", Repo: "a"}
+	second := Ticket{Identifier: "OF-1", Repo: "b"}
+	round := func(at time.Duration, tickets ...Ticket) {
+		t.Helper()
+		now = start.Add(at)
+		for _, ticket := range tickets {
+			var problems []error
+			if got := s.heartbeat(context.Background(), ticket, &problems); b.verdict == orca.LivenessDead && b.reapErr != nil && (got != beatSkip || len(problems) != 1) {
+				t.Fatalf("at %v: heartbeat=%v problems=%v, want beatSkip with one problem", at, got, problems)
+			}
+		}
+	}
+	expect := func(want ...string) {
+		t.Helper()
+		if !slices.Equal(b.notified, want) {
+			t.Fatalf("notified=%q, want %q", b.notified, want)
+		}
+	}
+
+	round(0, first)
+	round(5*time.Minute, first, second)
+	round(15*time.Minute-time.Second, first, second)
+	expect()
+	round(15*time.Minute, first, second)
+	expect("a/OF-1@08:00:00: abandon 超时")
+	round(20*time.Minute, first, second)
+	expect("a/OF-1@08:00:00: abandon 超时", "b/OF-1@08:05:00: abandon 超时")
+	round(40*time.Minute, first, second)
+	expect("a/OF-1@08:00:00: abandon 超时", "b/OF-1@08:05:00: abandon 超时")
+
+	b.notified = nil
+	b.reapErr = nil
+	round(41*time.Minute, first)
+	b.verdict = orca.LivenessAlive
+	round(41*time.Minute, second)
+	b.verdict, b.reapErr = orca.LivenessDead, errors.New("close 失败")
+	b.notifyErr = errors.New("飞书 500")
+	round(42*time.Minute, first, second)
+	round(57*time.Minute-time.Second, first, second)
+	expect()
+	round(57*time.Minute, first, second)
+	expect("a/OF-1@08:42:00: close 失败", "b/OF-1@08:42:00: close 失败")
+	b.notifyErr = nil
+	round(58*time.Minute, first, second)
+	round(59*time.Minute, first, second)
+	expect("a/OF-1@08:42:00: close 失败", "b/OF-1@08:42:00: close 失败", "a/OF-1@08:42:00: close 失败", "b/OF-1@08:42:00: close 失败")
 }
 
 type reapOrca struct {

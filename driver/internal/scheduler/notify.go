@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os/exec"
 	"sort"
 	"strings"
@@ -218,6 +219,18 @@ func sendNoticeText(ctx context.Context, env map[string]string, text string) (bo
 		return false, fmt.Errorf("%w: %w", errNoticeNotSent, err)
 	}
 	return true, sender.SendText(ctx, chat, text)
+}
+
+// NotifyReapFailure tells the ticket's repository chat that its dead process
+// has resisted reaping since since. Without a chat it counts as sent.
+func (r *Runtime) NotifyReapFailure(ctx context.Context, t Ticket, since time.Time, reapErr error) error {
+	text := fmt.Sprintf("%s 回收死进程连续失败：自 %s 起已 %d 分钟，最后一次错误：%s。执行器已判死但回收失败，票保持原状，调度器每轮重试；请查 journalctl --user -u orca-factory-driver.service 里的 dead process reap failed。",
+		t.Identifier, since.Format("2006-01-02 15:04:05 MST"), int(r.clock().Sub(since).Minutes()), reapErr.Error())
+	sent, err := sendNoticeText(ctx, r.Repositories[t.Repo].Env, text)
+	if !sent && err == nil {
+		slog.Warn("reap failure notice skipped: AGENT_FEISHU_NOTIFY_CHAT is empty", "ticket", t.Identifier, "repo", t.Repo)
+	}
+	return err
 }
 
 // NotifyHostMemory uses the machine notification chat because the hold spans repositories.
