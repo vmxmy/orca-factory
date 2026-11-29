@@ -475,12 +475,18 @@ func readFailedRuns(ctx context.Context, gh *github.Client, owner, repo string, 
 		return nil, nil
 	}
 	runs := make([]merge.FailedRun, 0, len(checks.FailedRuns))
-	for _, id := range checks.FailedRuns {
-		attempt, failed, err := gh.RunAttempt(ctx, owner, repo, id)
+	for _, run := range checks.FailedRuns {
+		attempt, completed, failed, err := gh.RunAttempt(ctx, owner, repo, run.ID)
 		if err != nil {
 			return nil, &merge.SnapshotError{Step: "run-attempt", Reason: err.Error()}
 		}
-		runs = append(runs, merge.FailedRun{ID: id, Attempt: attempt, Failed: failed})
+		state := merge.RunPassed
+		if !completed {
+			state = merge.RunPending
+		} else if failed {
+			state = merge.RunFailed
+		}
+		runs = append(runs, merge.FailedRun{ID: run.ID, Attempt: attempt, State: state, Checks: run.Checks})
 	}
 	return runs, nil
 }

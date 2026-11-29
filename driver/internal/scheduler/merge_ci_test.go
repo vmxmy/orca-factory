@@ -171,42 +171,49 @@ func TestMergeCIFailureCorrectionRerunsEveryFailedRun(t *testing.T) {
 	}
 }
 
-// TestMergeCIFailureRunConfirmation replays 746c226's real check-runs with every
-// job failed against workflow run 46166493122, read back already rerun (attempt
-// 5): only a completed failure conclusion confirms the failure and returns
-// Correction; the recorded success (the rerun turned green between the two
-// reads) and a queued derivative keep the ticket queued and waiting. No case
-// reruns again.
+// TestMergeCIFailureRunConfirmation replays 746c226's real check-runs with the
+// seven GitHub Actions jobs failed (GitGuardian kept green, or failed too)
+// against workflow run 46166493122, read back already rerun (attempt 5). A
+// confirmed run failure returns Correction and a queued rerun waits. The
+// recorded success (the rerun turned green between the two reads) cancels only
+// its own seven checks: with nothing left the ticket waits, while a GitGuardian
+// failure still returns Correction. No case reruns again.
 func TestMergeCIFailureRunConfirmation(t *testing.T) {
 	head := "746c22673618a98a0e3c2b246757570658336837"
 	raw, err := os.ReadFile("../../testdata/recorded/github-check-runs-actions-details.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	checks := strings.ReplaceAll(string(raw), `"conclusion": "success"`, `"conclusion": "failure"`)
+	checks := strings.Replace(string(raw), `"conclusion": "success"`, `"conclusion": "failure"`, 7)
+	if strings.Count(checks, `"conclusion": "success"`) != 1 {
+		t.Fatal("GitGuardian, the last check-run, must stay the only success")
+	}
+	allFailed := strings.ReplaceAll(string(raw), `"conclusion": "success"`, `"conclusion": "failure"`)
 	run, err := os.ReadFile("../../testdata/recorded/github-actions-run-attempt.json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	failure := strings.ReplaceAll(string(run), `"conclusion": "success"`, `"conclusion": "failure"`)
 	queued := strings.ReplaceAll(string(run), `"status": "completed"`, `"status": "queued"`)
-	if checks == string(raw) || failure == string(run) || queued == string(run) {
+	if failure == string(run) || queued == string(run) {
 		t.Fatal("replacement did not match fixture formatting")
 	}
+	actions := "Driver lint, Driver vet, Driver gate, Driver vuln, Driver build, Go changes and workflow validation, Driver race"
 	for _, tc := range []struct {
-		name, run   string
-		status      merge.Status
-		reason      string
-		corrections int
+		name, checks, run string
+		status            merge.Status
+		reason            string
+		corrections       int
 	}{
-		{"rerun green between reads waits", string(run), merge.Waiting, "head CI failure unconfirmed; waiting to recheck: ", 0},
-		{"confirmed rerun failure returns correction", failure, merge.Correction, "head CI failed: ", 1},
-		{"queued rerun waits", queued, merge.Waiting, "head CI failure unconfirmed; waiting to recheck: ", 0},
+		{"rerun green between reads waits", checks, string(run), merge.Waiting, "head CI failure unconfirmed; waiting to recheck", 0},
+		{"confirmed rerun failure returns correction", checks, failure, merge.Correction, "head CI failed: " + actions, 1},
+		{"queued rerun waits", checks, queued, merge.Waiting, "head CI rerun in progress; waiting: " + actions, 0},
+		{"green run leaves GitGuardian failure to correction", allFailed, string(run), merge.Correction, "head CI failed: GitGuardian Security Checks", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				body := map[string]string{
-					"/repos/vmxmy/orca-factory/commits/" + head + "/check-runs": checks,
+					"/repos/vmxmy/orca-factory/commits/" + head + "/check-runs": tc.checks,
 					"/repos/vmxmy/orca-factory/commits/" + head + "/status":     `{"total_count":0,"statuses":[]}`,
 					"/repos/vmxmy/orca-factory/actions/runs/46166493122":        tc.run,
 				}[r.URL.Path]
@@ -230,8 +237,8 @@ func TestMergeCIFailureRunConfirmation(t *testing.T) {
 				t.Fatal(err)
 			}
 			r, err := c.Next(context.Background(), "vmxmy/orca-factory")
-			if err != nil || r.Status != tc.status || r.Corrections != tc.corrections || !strings.HasPrefix(r.Reason, tc.reason) {
-				t.Fatalf("got result=%+v err=%v, want status %s corrections %d reason prefix %q", r, err, tc.status, tc.corrections, tc.reason)
+			if err != nil || r.Status != tc.status || r.Corrections != tc.corrections || r.Reason != tc.reason {
+				t.Fatalf("got result=%+v err=%v, want status %s corrections %d reason %q", r, err, tc.status, tc.corrections, tc.reason)
 			}
 			again, err := c.Next(context.Background(), "vmxmy/orca-factory")
 			if queued := again.Request.Number == 701; err != nil || queued != (tc.status == merge.Waiting) {

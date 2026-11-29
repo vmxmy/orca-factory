@@ -161,10 +161,11 @@ func next(t *testing.T, c *Channel, repo string) Result {
 	return r
 }
 func TestHeadCIFailureRerunsOnceBeforeCorrection(t *testing.T) {
-	failed := func(runs ...FailedRun) Snapshot {
-		return Snapshot{Head: "head", Main: "main", CIHead: "head", MergeableState: "clean", CIFailed: true, FailedChecks: []string{"Driver lint"}, FailedRuns: runs}
+	failed := func(checks []string, runs ...FailedRun) Snapshot {
+		return Snapshot{Head: "head", Main: "main", CIHead: "head", MergeableState: "clean", CIFailed: true, FailedChecks: checks, FailedRuns: runs}
 	}
-	running := Snapshot{Head: "head", Main: "main", CIHead: "head", MergeableState: "clean", FailedRuns: []FailedRun{{ID: 7, Attempt: 1, Failed: true}}}
+	lint, vet, both := []string{"Driver lint"}, []string{"Driver vet"}, []string{"Driver lint", "Driver vet"}
+	running := Snapshot{Head: "head", Main: "main", CIHead: "head", MergeableState: "clean", FailedRuns: []FailedRun{{ID: 7, Attempt: 1, State: RunFailed, Checks: lint}}}
 	for _, tc := range []struct {
 		name        string
 		snapshot    Snapshot
@@ -174,12 +175,14 @@ func TestHeadCIFailureRerunsOnceBeforeCorrection(t *testing.T) {
 		reruns      [][]int64
 		corrections int
 	}{
-		{"first attempt reruns and waits", failed(FailedRun{ID: 7, Attempt: 1, Failed: true}, FailedRun{ID: 8, Attempt: 2, Failed: true}), nil, Waiting, "head CI failed; rerunning failed jobs once: Driver lint", [][]int64{{7}}, 0},
-		{"rerun attempt goes to correction", failed(FailedRun{ID: 7, Attempt: 2, Failed: true}), nil, Correction, "head CI failed: Driver lint", nil, 1},
-		{"no run id goes to correction", failed(), nil, Correction, "head CI failed: Driver lint", nil, 1},
-		{"rerun error goes to correction", failed(FailedRun{ID: 7, Attempt: 1, Failed: true}), errors.New("boom"), Correction, "head CI failed: Driver lint; rerun failed: boom", [][]int64{{7}}, 1},
-		{"rerun in progress or green since read waits", failed(FailedRun{ID: 7, Attempt: 2, Failed: false}), nil, Waiting, "head CI failure unconfirmed; waiting to recheck: Driver lint", nil, 0},
-		{"another unconfirmed run blocks rerun", failed(FailedRun{ID: 7, Attempt: 1, Failed: true}, FailedRun{ID: 8, Attempt: 2, Failed: false}), nil, Waiting, "head CI failure unconfirmed; waiting to recheck: Driver lint", nil, 0},
+		{"first attempt reruns and waits", failed(both, FailedRun{ID: 7, Attempt: 1, State: RunFailed, Checks: lint}, FailedRun{ID: 8, Attempt: 2, State: RunFailed, Checks: vet}), nil, Waiting, "head CI failed; rerunning failed jobs once: Driver lint, Driver vet", [][]int64{{7}}, 0},
+		{"rerun attempt goes to correction", failed(lint, FailedRun{ID: 7, Attempt: 2, State: RunFailed, Checks: lint}), nil, Correction, "head CI failed: Driver lint", nil, 1},
+		{"no run id goes to correction", failed(lint), nil, Correction, "head CI failed: Driver lint", nil, 1},
+		{"rerun error goes to correction", failed(lint, FailedRun{ID: 7, Attempt: 1, State: RunFailed, Checks: lint}), errors.New("boom"), Correction, "head CI failed: Driver lint; rerun failed: boom", [][]int64{{7}}, 1},
+		{"rerun in progress waits without rerun", failed(both, FailedRun{ID: 7, Attempt: 2, State: RunPending, Checks: lint}, FailedRun{ID: 8, Attempt: 1, State: RunFailed, Checks: vet}), nil, Waiting, "head CI rerun in progress; waiting: Driver lint", nil, 0},
+		{"passed run does not block another run's rerun", failed(both, FailedRun{ID: 7, Attempt: 2, State: RunPassed, Checks: lint}, FailedRun{ID: 8, Attempt: 1, State: RunFailed, Checks: vet}), nil, Waiting, "head CI failed; rerunning failed jobs once: Driver vet", [][]int64{{8}}, 0},
+		{"passed run leaves non-Actions failure to correction", failed([]string{"Driver lint", "GitGuardian Security Checks"}, FailedRun{ID: 7, Attempt: 2, State: RunPassed, Checks: lint}), nil, Correction, "head CI failed: GitGuardian Security Checks", nil, 1},
+		{"every failure passed since read waits", failed(lint, FailedRun{ID: 7, Attempt: 2, State: RunPassed, Checks: lint}), nil, Waiting, "head CI failure unconfirmed; waiting to recheck", nil, 0},
 		{"unfinished CI waits without rerun", running, nil, Waiting, "head CI or mergeability not ready", nil, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

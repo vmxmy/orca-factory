@@ -73,14 +73,21 @@ type Snapshot struct {
 	FailedRuns []FailedRun
 }
 
+// RunState is a failed run's latest attempt as read back after the
+// check-runs. The zero value never reruns and never escalates.
+type RunState int
+
+const (
+	RunPending RunState = iota // not completed: a rerun is in progress, so CI has not finished
+	RunFailed                  // completed with a failure conclusion
+	RunPassed                  // completed without failing: the check-runs read was stale
+)
+
 type FailedRun struct {
 	ID      int64
 	Attempt int
-	// Failed is true only when the workflow run's latest attempt completed
-	// with a failure conclusion. A run still in progress, or one that turned
-	// green after the check-runs were read, is not failed; the zero value
-	// never reruns and never escalates.
-	Failed bool
+	State   RunState
+	Checks  []string // this run's failed check names from the same check-runs read
 }
 
 // GitHub supplies fresh snapshots and a head-pinned squash with authoritative
@@ -284,30 +291,49 @@ func (c *Channel) Next(ctx context.Context, repo string) (result Result, resultE
 		}
 		return r, nil
 	}
-	// notReady first reruns the failed jobs of first-attempt workflow runs and
+	// notReady reruns the failed jobs of first-attempt workflow runs once and
 	// keeps waiting; a confirmed failure with nothing left to rerun escalates
-	// to Correction instead of leaving the ticket waiting forever. A failed
-	// check-run whose workflow run is not confirmed failed (still in progress,
-	// or green since the check-runs were read), CI still running, or any other
-	// not-ready cause stays Waiting and is read again next round.
+	// to Correction instead of leaving the ticket waiting forever. A rerun
+	// still in progress means CI has not finished, so the ticket waits without
+	// rerunning anything. A run green since the check-runs were read cancels
+	// only its own failed checks; the remaining failures are handled as usual.
 	notReady := func(s Snapshot, reason string) (Result, error) {
 		if !ciFailed(s) {
 			return finish(Waiting, reason)
 		}
+		passed, anyPassed := map[string]int{}, false
+		var reruns []int64
 		for _, run := range s.FailedRuns {
-			if !run.Failed {
-				unconfirmed := "head CI failure unconfirmed; waiting to recheck"
-				if len(s.FailedChecks) > 0 {
-					unconfirmed += ": " + strings.Join(s.FailedChecks, ", ")
+			switch run.State {
+			case RunPending:
+				return finish(Waiting, "head CI rerun in progress; waiting: "+strings.Join(run.Checks, ", "))
+			case RunPassed:
+				anyPassed = true
+				for _, name := range run.Checks {
+					passed[name]++
 				}
-				return finish(Waiting, unconfirmed)
+			case RunFailed:
+				if run.Attempt == 1 {
+					reruns = append(reruns, run.ID)
+				}
 			}
 		}
-		failure := ciFailureReason(s)
-		if runs := firstAttemptRuns(s.FailedRuns); len(runs) > 0 {
-			err := c.github.RerunFailedJobs(ctx, e.request, runs)
+		var remaining []string
+		for _, name := range s.FailedChecks {
+			if passed[name] > 0 {
+				passed[name]--
+			} else {
+				remaining = append(remaining, name)
+			}
+		}
+		if anyPassed && len(remaining) == 0 {
+			return finish(Waiting, "head CI failure unconfirmed; waiting to recheck")
+		}
+		failure := ciFailureReason(remaining)
+		if len(reruns) > 0 {
+			err := c.github.RerunFailedJobs(ctx, e.request, reruns)
 			if err == nil {
-				return finish(Waiting, "head CI failed; rerunning failed jobs once: "+strings.Join(s.FailedChecks, ", "))
+				return finish(Waiting, "head CI failed; rerunning failed jobs once: "+strings.Join(remaining, ", "))
 			}
 			failure += "; rerun failed: " + err.Error()
 		}
@@ -447,19 +473,9 @@ func ciFailed(s Snapshot) bool {
 	return s.CIHead == s.Head && s.CIFailed
 }
 
-func ciFailureReason(s Snapshot) string {
-	if len(s.FailedChecks) == 0 {
+func ciFailureReason(failed []string) string {
+	if len(failed) == 0 {
 		return "head CI failed"
 	}
-	return "head CI failed: " + strings.Join(s.FailedChecks, ", ")
-}
-
-func firstAttemptRuns(runs []FailedRun) []int64 {
-	var ids []int64
-	for _, run := range runs {
-		if run.Attempt == 1 {
-			ids = append(ids, run.ID)
-		}
-	}
-	return ids
+	return "head CI failed: " + strings.Join(failed, ", ")
 }
