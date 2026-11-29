@@ -8,7 +8,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/vmxmy/orca-factory/driver/internal/github"
 	"github.com/vmxmy/orca-factory/driver/internal/merge"
@@ -120,4 +122,44 @@ func TestMergeCIFailureCorrection(t *testing.T) {
 			t.Fatalf("want waiting, got result=%+v err=%v", r, err)
 		}
 	})
+}
+
+// TestMergeCIFailureCorrectionRerunsEveryFailedRun sends one rerun request per
+// failed workflow run even when an earlier run's request fails, and names the
+// failed run in the returned error.
+func TestMergeCIFailureCorrectionRerunsEveryFailedRun(t *testing.T) {
+	var mu sync.Mutex
+	requests := map[string]int{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests[r.Method+" "+r.URL.Path]++
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/repos/vmxmy/orca-factory/actions/runs/7/rerun-failed-jobs":
+			w.WriteHeader(http.StatusForbidden)
+		case "/repos/vmxmy/orca-factory/actions/runs/8/rerun-failed-jobs":
+			w.WriteHeader(http.StatusCreated)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	var ticks int64
+	client, err := github.New(github.Options{BaseURL: server.URL, Token: func(context.Context) (string, error) { return "test-secret", nil }, Now: func() time.Time { ticks++; return time.Unix(ticks, 0) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &mergeAdapter{runtime: &Runtime{GitHub: client}, owner: "vmxmy", repo: "orca-factory"}
+	err = a.RerunFailedJobs(context.Background(), merge.Request{}, []int64{7, 8})
+	if err == nil || !strings.Contains(err.Error(), "run 7") {
+		t.Fatalf("want error naming run 7, got %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, id := range []string{"7", "8"} {
+		if n := requests["POST /repos/vmxmy/orca-factory/actions/runs/"+id+"/rerun-failed-jobs"]; n != 1 {
+			t.Fatalf("run %s rerun requests = %d, want 1 (all: %v)", id, n, requests)
+		}
+	}
 }

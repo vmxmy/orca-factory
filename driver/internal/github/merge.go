@@ -50,19 +50,21 @@ func workflowRunID(r CheckRun) (int64, bool) {
 	return id, err == nil
 }
 
-// RunAttempt reads a workflow run's run_attempt; 1 means it was never rerun.
-func (c *Client) RunAttempt(ctx context.Context, owner, repo string, runID int64) (int, error) {
+// RunAttempt reads a workflow run's run_attempt (1 means it was never rerun)
+// and whether its latest attempt has completed.
+func (c *Client) RunAttempt(ctx context.Context, owner, repo string, runID int64) (attempt int, completed bool, err error) {
 	var v struct {
-		ID      int64 `json:"id"`
-		Attempt int   `json:"run_attempt"`
+		ID      int64  `json:"id"`
+		Attempt int    `json:"run_attempt"`
+		Status  string `json:"status"`
 	}
 	if err := c.request(ctx, http.MethodGet, repoPath(owner, repo)+"/actions/runs/"+strconv.FormatInt(runID, 10), nil, &v); err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	if v.ID != runID || v.Attempt < 1 {
-		return 0, errors.New("incomplete workflow run")
+	if v.ID != runID || v.Attempt < 1 || v.Status == "" {
+		return 0, false, errors.New("incomplete workflow run")
 	}
-	return v.Attempt, nil
+	return v.Attempt, v.Status == "completed", nil
 }
 
 // checkRunFailureConclusions mirrors the terminal-failure set classified for

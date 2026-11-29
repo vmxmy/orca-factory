@@ -76,6 +76,9 @@ type Snapshot struct {
 type FailedRun struct {
 	ID      int64
 	Attempt int
+	// Completed is the workflow run's status == "completed"; false means a
+	// rerun was requested and its CI has not finished yet.
+	Completed bool
 }
 
 // GitHub supplies fresh snapshots and a head-pinned squash with authoritative
@@ -286,6 +289,11 @@ func (c *Channel) Next(ctx context.Context, repo string) (result Result, resultE
 	notReady := func(s Snapshot, reason string) (Result, error) {
 		if !ciFailed(s) {
 			return finish(Waiting, reason)
+		}
+		for _, run := range s.FailedRuns {
+			if !run.Completed {
+				return finish(Waiting, "head CI rerun in progress: "+strings.Join(s.FailedChecks, ", "))
+			}
 		}
 		failure := ciFailureReason(s)
 		if runs := firstAttemptRuns(s.FailedRuns); len(runs) > 0 {

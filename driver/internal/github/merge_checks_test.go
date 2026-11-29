@@ -83,18 +83,27 @@ func TestRecordedCheckRunsWorkflowRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/repos/vmxmy/orca-factory/actions/runs/46166493122" {
-			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
-			return
+	queued := strings.ReplaceAll(string(run), `"status": "completed"`, `"status": "queued"`)
+	if queued == string(run) {
+		t.Fatal("replacement did not match fixture formatting")
+	}
+	for _, tc := range []struct {
+		body      string
+		completed bool
+	}{{string(run), true}, {queued, false}} {
+		c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/repos/vmxmy/orca-factory/actions/runs/46166493122" {
+				t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if _, err := w.Write([]byte(tc.body)); err != nil {
+				t.Error(err)
+			}
+		}, Options{})
+		attempt, completed, err := c.RunAttempt(context.Background(), "vmxmy", "orca-factory", 46166493122)
+		if err != nil || attempt != 5 || completed != tc.completed {
+			t.Fatalf("run attempt = %d completed = %v err=%v, want 5 and %v", attempt, completed, err, tc.completed)
 		}
-		if _, err := w.Write(run); err != nil {
-			t.Error(err)
-		}
-	}, Options{})
-	attempt, err := c.RunAttempt(context.Background(), "vmxmy", "orca-factory", 46166493122)
-	if err != nil || attempt != 5 {
-		t.Fatalf("run attempt = %d err=%v, want 5", attempt, err)
 	}
 }

@@ -461,11 +461,11 @@ func (a *mergeAdapter) Snapshot(ctx context.Context, _ merge.Request) (merge.Sna
 	var failedRuns []merge.FailedRun
 	if checks.Failed {
 		for _, id := range checks.FailedRuns {
-			attempt, err := a.runtime.GitHub.RunAttempt(ctx, a.owner, a.repo, id)
+			attempt, completed, err := a.runtime.GitHub.RunAttempt(ctx, a.owner, a.repo, id)
 			if err != nil {
 				return merge.Snapshot{}, &merge.SnapshotError{Step: "run-attempt", Reason: err.Error()}
 			}
-			failedRuns = append(failedRuns, merge.FailedRun{ID: id, Attempt: attempt})
+			failedRuns = append(failedRuns, merge.FailedRun{ID: id, Attempt: attempt, Completed: completed})
 		}
 	}
 	if !*p.Mergeable {
@@ -475,10 +475,14 @@ func (a *mergeAdapter) Snapshot(ctx context.Context, _ merge.Request) (merge.Sna
 }
 
 func (a *mergeAdapter) RerunFailedJobs(ctx context.Context, _ merge.Request, runIDs []int64) error {
+	var msgs []string
 	for _, id := range runIDs {
 		if err := a.runtime.GitHub.RerunFailedJobs(ctx, a.owner, a.repo, id); err != nil {
-			return err
+			msgs = append(msgs, fmt.Sprintf("run %d: %v", id, err))
 		}
+	}
+	if len(msgs) > 0 {
+		return errors.New(strings.Join(msgs, "; "))
 	}
 	return nil
 }
