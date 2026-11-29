@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -26,6 +27,42 @@ type CheckResult struct {
 	Green       bool
 	Failed      bool
 	FailedNames []string
+	// FailedRuns are the distinct GitHub Actions workflow runs of the failed
+	// check-runs; a failed check-run from another app has no run to rerun.
+	FailedRuns []int64
+}
+
+var workflowRunPath = regexp.MustCompile(`/actions/runs/([1-9][0-9]*)(/|$)`)
+
+func workflowRunID(r CheckRun) (int64, bool) {
+	if r.App.Slug != "github-actions" {
+		return 0, false
+	}
+	u, err := url.Parse(r.DetailsURL)
+	if err != nil {
+		return 0, false
+	}
+	m := workflowRunPath.FindStringSubmatch(u.Path)
+	if m == nil {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(m[1], 10, 64)
+	return id, err == nil
+}
+
+// RunAttempt reads a workflow run's run_attempt; 1 means it was never rerun.
+func (c *Client) RunAttempt(ctx context.Context, owner, repo string, runID int64) (int, error) {
+	var v struct {
+		ID      int64 `json:"id"`
+		Attempt int   `json:"run_attempt"`
+	}
+	if err := c.request(ctx, http.MethodGet, repoPath(owner, repo)+"/actions/runs/"+strconv.FormatInt(runID, 10), nil, &v); err != nil {
+		return 0, err
+	}
+	if v.ID != runID || v.Attempt < 1 {
+		return 0, errors.New("incomplete workflow run")
+	}
+	return v.Attempt, nil
 }
 
 // checkRunFailureConclusions mirrors the terminal-failure set classified for
@@ -49,6 +86,8 @@ func (c *Client) MergeChecks(ctx context.Context, owner, repo, head string) (Che
 	allSuccess := true
 	hasSuccess := false
 	var failedNames []string
+	var failedRuns []int64
+	seenRuns := map[int64]bool{}
 	for page := 1; ; page++ {
 		var v struct {
 			Total *int        `json:"total_count"`
@@ -88,6 +127,10 @@ func (c *Client) MergeChecks(ctx context.Context, owner, repo, head string) (Che
 				allSuccess = false
 				if checkRunFailureConclusions[r.Conclusion] {
 					failedNames = append(failedNames, r.Name)
+					if id, ok := workflowRunID(r); ok && !seenRuns[id] {
+						seenRuns[id] = true
+						failedRuns = append(failedRuns, id)
+					}
 				}
 			}
 		}
@@ -144,6 +187,7 @@ func (c *Client) MergeChecks(ctx context.Context, owner, repo, head string) (Che
 		Green:       allComplete && allSuccess && (hasSuccess || statuses > 0),
 		Failed:      allComplete && len(failedNames) > 0,
 		FailedNames: failedNames,
+		FailedRuns:  failedRuns,
 	}, nil
 }
 

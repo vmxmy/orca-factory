@@ -67,6 +67,15 @@ type Snapshot struct {
 	// with at least one failing conclusion. Only trusted when CIHead == Head.
 	CIFailed     bool
 	FailedChecks []string
+	// FailedRuns are the GitHub Actions workflow runs behind the failed
+	// check-runs. GitHub's run_attempt is the only rerun record, so a driver
+	// restart never reruns a run twice.
+	FailedRuns []FailedRun
+}
+
+type FailedRun struct {
+	ID      int64
+	Attempt int
 }
 
 // GitHub supplies fresh snapshots and a head-pinned squash with authoritative
@@ -76,6 +85,7 @@ type Snapshot struct {
 type GitHub interface {
 	Snapshot(context.Context, Request) (Snapshot, error)
 	Squash(context.Context, Request, string, string) (string, error)
+	RerunFailedJobs(ctx context.Context, r Request, runIDs []int64) error
 }
 
 // Git computes git merge-tree --write-tree for immutable head/main IDs and runs
@@ -269,15 +279,24 @@ func (c *Channel) Next(ctx context.Context, repo string) (result Result, resultE
 		}
 		return r, nil
 	}
-	// notReady escalates a confirmed, finished check-run failure at the pinned
-	// head to Correction instead of leaving the ticket waiting forever; CI
-	// still running, or any other not-ready cause, stays Waiting.
+	// notReady first reruns the failed jobs of first-attempt workflow runs and
+	// keeps waiting; a confirmed failure with nothing left to rerun escalates
+	// to Correction instead of leaving the ticket waiting forever. CI still
+	// running, or any other not-ready cause, stays Waiting.
 	notReady := func(s Snapshot, reason string) (Result, error) {
-		if ciFailed(s) {
-			r.Corrections = 1
-			return finish(Correction, ciFailureReason(s))
+		if !ciFailed(s) {
+			return finish(Waiting, reason)
 		}
-		return finish(Waiting, reason)
+		failure := ciFailureReason(s)
+		if runs := firstAttemptRuns(s.FailedRuns); len(runs) > 0 {
+			err := c.github.RerunFailedJobs(ctx, e.request, runs)
+			if err == nil {
+				return finish(Waiting, "head CI failed; rerunning failed jobs once: "+strings.Join(s.FailedChecks, ", "))
+			}
+			failure += "; rerun failed: " + err.Error()
+		}
+		r.Corrections = 1
+		return finish(Correction, failure)
 	}
 	stale := func() (Result, error) {
 		e.rounds++
@@ -417,4 +436,14 @@ func ciFailureReason(s Snapshot) string {
 		return "head CI failed"
 	}
 	return "head CI failed: " + strings.Join(s.FailedChecks, ", ")
+}
+
+func firstAttemptRuns(runs []FailedRun) []int64 {
+	var ids []int64
+	for _, run := range runs {
+		if run.Attempt == 1 {
+			ids = append(ids, run.ID)
+		}
+	}
+	return ids
 }

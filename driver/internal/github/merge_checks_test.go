@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -55,4 +56,45 @@ func TestMergeChecksSkippedCountsAsPass(t *testing.T) {
 			t.Fatalf("want not green, got %+v err=%v", result, err)
 		}
 	})
+}
+
+// TestRecordedCheckRunsWorkflowRun replays the real check-runs of 746c226 with
+// details_url and app.slug: every GitHub Actions job points at workflow run
+// 46166493122, the GitGuardian row has no run, and the recorded run reports
+// run_attempt 5.
+func TestRecordedCheckRunsWorkflowRun(t *testing.T) {
+	head := "746c22673618a98a0e3c2b246757570658336837"
+	raw, err := os.ReadFile("../../testdata/recorded/github-check-runs-actions-details.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := strings.ReplaceAll(string(raw), `"conclusion": "success"`, `"conclusion": "failure"`)
+	if failed == string(raw) {
+		t.Fatal("replacement did not match fixture formatting")
+	}
+	result, err := checkRunsOnly(t, []byte(failed)).MergeChecks(context.Background(), "vmxmy", "orca-factory", head)
+	if err != nil || !result.Failed || len(result.FailedNames) != 8 {
+		t.Fatalf("want 8 failed checks, got %+v err=%v", result, err)
+	}
+	if want := []int64{46166493122}; !reflect.DeepEqual(result.FailedRuns, want) {
+		t.Fatalf("failed runs = %v, want %v", result.FailedRuns, want)
+	}
+	run, err := os.ReadFile("../../testdata/recorded/github-actions-run-attempt.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/vmxmy/orca-factory/actions/runs/46166493122" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if _, err := w.Write(run); err != nil {
+			t.Error(err)
+		}
+	}, Options{})
+	attempt, err := c.RunAttempt(context.Background(), "vmxmy", "orca-factory", 46166493122)
+	if err != nil || attempt != 5 {
+		t.Fatalf("run attempt = %d err=%v, want 5", attempt, err)
+	}
 }

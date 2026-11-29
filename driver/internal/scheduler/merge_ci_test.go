@@ -33,6 +33,9 @@ func (g *ciSnapshotGitHub) Snapshot(ctx context.Context, _ merge.Request) (merge
 func (g *ciSnapshotGitHub) Squash(context.Context, merge.Request, string, string) (string, error) {
 	return "", errors.New("squash must not run for a non-ready snapshot")
 }
+func (g *ciSnapshotGitHub) RerunFailedJobs(context.Context, merge.Request, []int64) error {
+	return errors.New("rerun must not run without a workflow run id")
+}
 
 func checkRunsFixture(t *testing.T, body []byte) *github.Client {
 	t.Helper()

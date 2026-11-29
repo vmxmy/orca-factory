@@ -21,6 +21,8 @@ type fakeGitHub struct {
 	reads, merges int
 	mergeErr      error
 	order         []int
+	reruns        [][]int64
+	rerunErr      error
 }
 
 func (f *fakeGitHub) Snapshot(context.Context, Request) (Snapshot, error) {
@@ -35,6 +37,10 @@ func (f *fakeGitHub) Squash(_ context.Context, r Request, head, main string) (st
 	f.merges++
 	f.order = append(f.order, r.Number)
 	return "merged", f.mergeErr
+}
+func (f *fakeGitHub) RerunFailedJobs(_ context.Context, _ Request, runIDs []int64) error {
+	f.reruns = append(f.reruns, runIDs)
+	return f.rerunErr
 }
 
 type fakeGit struct {
@@ -154,6 +160,47 @@ func next(t *testing.T, c *Channel, repo string) Result {
 	}
 	return r
 }
+func TestHeadCIFailureRerunsOnceBeforeCorrection(t *testing.T) {
+	failed := func(runs ...FailedRun) Snapshot {
+		return Snapshot{Head: "head", Main: "main", CIHead: "head", MergeableState: "clean", CIFailed: true, FailedChecks: []string{"Driver lint"}, FailedRuns: runs}
+	}
+	running := Snapshot{Head: "head", Main: "main", CIHead: "head", MergeableState: "clean", FailedRuns: []FailedRun{{ID: 7, Attempt: 1}}}
+	for _, tc := range []struct {
+		name        string
+		snapshot    Snapshot
+		rerunErr    error
+		status      Status
+		reason      string
+		reruns      [][]int64
+		corrections int
+	}{
+		{"first attempt reruns and waits", failed(FailedRun{ID: 7, Attempt: 1}, FailedRun{ID: 8, Attempt: 2}), nil, Waiting, "head CI failed; rerunning failed jobs once: Driver lint", [][]int64{{7}}, 0},
+		{"rerun attempt goes to correction", failed(FailedRun{ID: 7, Attempt: 2}), nil, Correction, "head CI failed: Driver lint", nil, 1},
+		{"no run id goes to correction", failed(), nil, Correction, "head CI failed: Driver lint", nil, 1},
+		{"rerun error goes to correction", failed(FailedRun{ID: 7, Attempt: 1}), errors.New("boom"), Correction, "head CI failed: Driver lint; rerun failed: boom", [][]int64{{7}}, 1},
+		{"unfinished CI waits without rerun", running, nil, Waiting, "head CI or mergeability not ready", nil, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, h, _, _, _ := fixture(t, tc.snapshot)
+			h.rerunErr = tc.rerunErr
+			if err := c.Enqueue(req(1)); err != nil {
+				t.Fatal(err)
+			}
+			r := next(t, c, "owner/repo")
+			if r.Status != tc.status || r.Reason != tc.reason || r.Corrections != tc.corrections {
+				t.Fatalf("got %+v, want status %s reason %q corrections %d", r, tc.status, tc.reason, tc.corrections)
+			}
+			if !reflect.DeepEqual(h.reruns, tc.reruns) {
+				t.Fatalf("reruns = %v, want %v", h.reruns, tc.reruns)
+			}
+			queued := len(c.lane("owner/repo").queue)
+			if want := map[Status]int{Waiting: 1, Correction: 0}[tc.status]; queued != want {
+				t.Fatalf("queued = %d, want %d", queued, want)
+			}
+		})
+	}
+}
+
 func TestCurrentDirectSquash(t *testing.T) {
 	c, h, g, gate, _ := fixture(t, current())
 	if err := c.Enqueue(req(1)); err != nil {

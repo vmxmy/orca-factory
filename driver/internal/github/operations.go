@@ -164,6 +164,10 @@ type CheckRun struct {
 	Status     string `json:"status"`
 	Conclusion string `json:"conclusion"`
 	HeadSHA    string `json:"head_sha"`
+	DetailsURL string `json:"details_url"`
+	App        struct {
+		Slug string `json:"slug"`
+	} `json:"app"`
 }
 
 func (c *Client) CheckRuns(ctx context.Context, owner, repo, ref string) ([]CheckRun, error) {
