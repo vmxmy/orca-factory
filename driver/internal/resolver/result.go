@@ -45,6 +45,20 @@ func ParseResult(body string) (Resolution, error) {
 		if strings.TrimSpace(p.Branch) == "" || strings.TrimSpace(p.Title) == "" || strings.TrimSpace(p.Body) == "" || len(p.Head) != 40 || strings.Trim(p.Head, "0123456789abcdef") != "" {
 			return p, errors.New("resolver requires branch, full head SHA, title and body")
 		}
+		var raw struct {
+			Handoff json.RawMessage `json:"handoff"`
+		}
+		if json.Unmarshal([]byte(body), &raw) != nil {
+			return p, errors.New("invalid resolver result")
+		}
+		if raw.Handoff != nil || p.Handoff != nil {
+			if p.Handoff == nil || p.Handoff.QueueID == "" || p.Handoff.Head != p.Head || p.Handoff.PR != 0 {
+				return p, errors.New("open-pr handoff requires queue_id, the proposal head and pr 0")
+			}
+			if err := p.Handoff.Validated(); err != nil {
+				return p, fmt.Errorf("open-pr requires validated merge handoff: %w", err)
+			}
+		}
 	case "merge":
 		if p.Handoff == nil || p.Handoff.QueueID == "" {
 			return p, errors.New("resolver requires validated merge handoff")
