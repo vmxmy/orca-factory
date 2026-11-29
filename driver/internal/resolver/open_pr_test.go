@@ -144,4 +144,9 @@ func TestResolverOpenPRHandoffParse(t *testing.T) {
 			t.Fatalf("accepted open-pr handoff with %s", name)
 		}
 	}
+	for _, key := range []string{"handoff", "Handoff"} {
+		if _, err := ParseResult(strings.TrimSuffix(proposal(nil), "}") + `,"` + key + `":null}`); err == nil {
+			t.Errorf("accepted open-pr with %q null", key)
+		}
+	}
 }
