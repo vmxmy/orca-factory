@@ -335,7 +335,7 @@ func TestResolverOpenPRWithHandoffEntersMergeQueue(t *testing.T) {
 				t.Fatalf("missing receipt: %q %v", body, err)
 			}
 			if mode == "gate-spec-differs" {
-				if strings.Contains(body, merge.HandoffPrefix) || record.Phase != "waiting" || record.Outcome != "failed" || !strings.Contains(record.Result, "gate_spec") {
+				if strings.Contains(body, merge.HandoffPrefix) || record.Phase != "waiting" || record.Outcome != "failed" || !strings.Contains(record.Result, "gate_spec") || !strings.Contains(record.Result, fmt.Sprintf("PR #%d", pr.Number)) {
 					t.Fatalf("gate_spec mismatch not retried: %+v %q", record, body)
 				}
 				return
@@ -350,6 +350,9 @@ func TestResolverOpenPRWithHandoffEntersMergeQueue(t *testing.T) {
 			}
 			if !strings.Contains(body, "阶段: "+string(machine.PhaseMergeQueue)+"\n归属: "+string(machine.OwnerMerge)+"\n") || record.Phase != "applied" {
 				t.Fatalf("ticket not handed to merge lane: %+v %q", record, body)
+			}
+			if !resolverApproved(Ticket{Resolution: record, Handoff: &got}) {
+				t.Fatalf("applied open-pr handoff not treated as a merge proposal: %+v", record)
 			}
 		})
 	}

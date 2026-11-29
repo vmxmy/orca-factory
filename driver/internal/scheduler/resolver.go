@@ -442,16 +442,19 @@ func (r *Runtime) applyResolution(ctx context.Context, t Ticket) error {
 		r.board(ctx, t, machine.PhaseMergeQueue, decision.Reason)
 		return nil
 	}
-	return r.applyMergeResolution(ctx, t, p, decision)
+	return r.applyMergeResolution(ctx, t, p, decision, "")
 }
 
-func (r *Runtime) applyMergeResolution(ctx context.Context, t Ticket, p *resolver.Record, decision resolver.Resolution) error {
+func (r *Runtime) applyMergeResolution(ctx context.Context, t Ticket, p *resolver.Record, decision resolver.Resolution, retryPrefix string) error {
+	retry := func(reason string) error {
+		return r.retryResolution(ctx, t, p, retryPrefix+reason)
+	}
 	h := decision.Handoff
 	if DeploymentBarrier(t) || t.MergeProblem != "" {
-		return r.retryResolution(ctx, t, p, "reconcile the existing deployment barrier before proposing another merge")
+		return retry("reconcile the existing deployment barrier before proposing another merge")
 	}
 	if h.Version != 1 || h.TicketID != t.ID || h.Identifier != t.Identifier || h.Repository != r.Repositories[t.Repo].Env["AGENT_GH_REPO"] || !commitID(h.Head) || !commitID(h.Baseline) || h.PR < 1 || !identifier.MatchString(h.Unit) || h.EnqueuedAt.IsZero() || h.Attempt < 1 || h.Run == "" || h.Task == "" || !filepath.IsAbs(h.Worktree) || h.Corrections < 0 || h.Infra < 0 || h.CatchupRounds < 0 {
-		return r.retryResolution(ctx, t, p, "merge handoff identity is incomplete or differs from ticket")
+		return retry("merge handoff identity is incomplete or differs from ticket")
 	}
 	gh, err := r.githubClient()
 	if err != nil {
@@ -463,7 +466,7 @@ func (r *Runtime) applyMergeResolution(ctx context.Context, t Ticket, p *resolve
 		return err
 	}
 	if !mergechannel.PRMatchesHandoff(pr, h) {
-		return r.retryResolution(ctx, t, p, fmt.Sprintf("PR #%d does not match the handoff: the merge lane accepts only an open PR from branch %s at head %s into main of %s; push that head to that branch and open a new PR", h.PR, mergechannel.HandoffBranch(h), h.Head, h.Repository))
+		return retry(fmt.Sprintf("PR #%d does not match the handoff: the merge lane accepts only an open PR from branch %s at head %s into main of %s; push that head to that branch and open a new PR", h.PR, mergechannel.HandoffBranch(h), h.Head, h.Repository))
 	}
 	description, err := r.Clients[t.Repo].Description(ctx, t.ID)
 	if err != nil {
@@ -471,24 +474,24 @@ func (r *Runtime) applyMergeResolution(ctx context.Context, t Ticket, p *resolve
 	}
 	face, err := executor.ParseTicket(t.ID, t.Identifier, t.Title, description)
 	if err != nil {
-		return r.retryResolution(ctx, t, p, "cannot validate gate_spec: ticket requires 要做, CHECK and SCOPE")
+		return retry("cannot validate gate_spec: ticket requires 要做, CHECK and SCOPE")
 	}
 	if problem := resolverGateSpecProblem(h.GateSpec, h.Unit, face); problem != "" {
-		return r.retryResolution(ctx, t, p, problem)
+		return retry(problem)
 	}
 	if t.Handoff != nil && h.QueueID == t.Handoff.QueueID {
 		if t.Progress != nil && (t.Progress.Phase == "human" || t.Progress.Phase == "correction") {
-			return r.retryResolution(ctx, t, p, "exhausted queue requires a new validated handoff")
+			return retry("exhausted queue requires a new validated handoff")
 		}
 		before, _ := json.Marshal(t.Handoff)
 		after, _ := json.Marshal(h)
 		if string(before) != string(after) {
-			return r.retryResolution(ctx, t, p, "cannot rewrite a frozen queue; validate a new handoff")
+			return retry("cannot rewrite a frozen queue; validate a new handoff")
 		}
 	} else {
 		rounds, err := laneCatchupRounds(t)
 		if err != nil {
-			return r.retryResolution(ctx, t, p, err.Error())
+			return retry(err.Error())
 		}
 		requeued := *h
 		requeued.CatchupRounds = rounds

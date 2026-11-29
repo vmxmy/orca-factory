@@ -47,7 +47,7 @@
 ## Handoff
 
 - 通过 Orca `worker_done` 提交结果。成功 body 必须是一个 JSON 对象，不附 Markdown 围栏。
-- 开 PR 提案：`{"action":"open-pr","branch":"已推送分支","head":"40 位完整提交 SHA","title":"PR 标题","body":"PR 正文","reason":"已完成检查与开 PR 原因"}`；所有字段必填，reason 为单行。可选再带 `"handoff":{完整 merge handoff，pr 填 0}`：只有已对这个 head 跑完完整 gate 与独立审查、证据都是 green 时才附；handoff 的 head 必须等于提案 head，调度器开出 PR 后填入 PR 号，按合并提案的同一套校验直接进合并通道，不会再有下一次处置；校验不过时退回处置并写明原因。统一票据存储由调度器在正文首行添加票据关联链接，与执行器一致。branch 不以 `agent/<票号>/` 开头时调度器不建 PR，退回重试处置。远端 head 不符、分支不存在或建 PR 失败会记录证据并转人，不自动重试。
+- 开 PR 提案：`{"action":"open-pr","branch":"已推送分支","head":"40 位完整提交 SHA","title":"PR 标题","body":"PR 正文","reason":"已完成检查与开 PR 原因"}`；所有字段必填，reason 为单行。可选再带 `"handoff":{完整 merge handoff，pr 填 0}`：只有已对这个 head 跑完完整 gate 与独立审查、证据都是 green 时才附；handoff 的 head 必须等于提案 head，调度器开出 PR 后填入 PR 号，按合并提案的同一套校验直接进合并通道，不会再有下一次处置；校验不过时退回处置，原因带已开的 PR 号，下一次处置直接提交 merge 提案（handoff 的 pr 填该 PR 号）。统一票据存储由调度器在正文首行添加票据关联链接，与执行器一致。branch 不以 `agent/<票号>/` 开头时调度器不建 PR，退回重试处置。远端 head 不符、分支不存在或建 PR 失败会记录证据并转人，不自动重试。
 - 合并提案：`{"action":"merge","reason":"具体处置与复核证据摘要","handoff":{完整 merge handoff}}`。
 - 已落地提案：`{"action":"landed-done","pr":<PR 编号>,"sha":"40 位合并提交 SHA","reason":"逐项核对原因"}`；该提案只报告事实，不授权跳过合并交接、lane 3 或自部署核对。
 - 部署提案：`{"action":"confirm-passed|retry-workflow|retry-smoke","reason":"核对的证据与安全重试理由","queue":"原 queue_id","sha":"原 squash SHA"}`。

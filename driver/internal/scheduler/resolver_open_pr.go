@@ -67,8 +67,14 @@ func (r *Runtime) openResolutionPR(ctx context.Context, t Ticket, p *resolver.Re
 	if proposal.Handoff != nil {
 		handoff := *proposal.Handoff
 		handoff.PR = pr.Number
-		proposal.Handoff = &handoff
-		return r.applyMergeResolution(ctx, t, p, proposal)
+		decision := resolver.Resolution{Action: "merge", Reason: proposal.Reason, Handoff: &handoff}
+		raw, err := json.Marshal(decision)
+		if err != nil {
+			return fmt.Errorf("encode open-pr merge proposal: %w", err)
+		}
+		record := *p
+		record.Result = string(raw)
+		return r.applyMergeResolution(ctx, t, &record, decision, fmt.Sprintf("open-pr 已开 PR #%d（branch=%s head=%s），修正后直接提交 merge 提案: ", pr.Number, proposal.Branch, proposal.Head))
 	}
 	next := *p
 	next.Phase, next.Outcome = "waiting", "succeeded"
