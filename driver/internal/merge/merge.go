@@ -67,6 +67,27 @@ type Snapshot struct {
 	// with at least one failing conclusion. Only trusted when CIHead == Head.
 	CIFailed     bool
 	FailedChecks []string
+	// FailedRuns are the GitHub Actions workflow runs behind the failed
+	// check-runs. GitHub's run_attempt is the only rerun record, so a driver
+	// restart never reruns a run twice.
+	FailedRuns []FailedRun
+}
+
+// RunState is a failed run's latest attempt as read back after the
+// check-runs. The zero value never reruns and never escalates.
+type RunState int
+
+const (
+	RunPending RunState = iota // not completed: a rerun is in progress, so CI has not finished
+	RunFailed                  // completed with a failure conclusion
+	RunPassed                  // completed without failing: the check-runs read was stale
+)
+
+type FailedRun struct {
+	ID      int64
+	Attempt int
+	State   RunState
+	Checks  []string // this run's failed check names from the same check-runs read
 }
 
 // GitHub supplies fresh snapshots and a head-pinned squash with authoritative
@@ -76,6 +97,7 @@ type Snapshot struct {
 type GitHub interface {
 	Snapshot(context.Context, Request) (Snapshot, error)
 	Squash(context.Context, Request, string, string) (string, error)
+	RerunFailedJobs(ctx context.Context, r Request, runIDs []int64) error
 }
 
 // Git computes git merge-tree --write-tree for immutable head/main IDs and runs
@@ -269,15 +291,54 @@ func (c *Channel) Next(ctx context.Context, repo string) (result Result, resultE
 		}
 		return r, nil
 	}
-	// notReady escalates a confirmed, finished check-run failure at the pinned
-	// head to Correction instead of leaving the ticket waiting forever; CI
-	// still running, or any other not-ready cause, stays Waiting.
+	// notReady reruns the failed jobs of first-attempt workflow runs once and
+	// keeps waiting; a confirmed failure with nothing left to rerun escalates
+	// to Correction instead of leaving the ticket waiting forever. A rerun
+	// still in progress means CI has not finished, so the ticket waits without
+	// rerunning anything. A run green since the check-runs were read cancels
+	// only its own failed checks; the remaining failures are handled as usual.
 	notReady := func(s Snapshot, reason string) (Result, error) {
-		if ciFailed(s) {
-			r.Corrections = 1
-			return finish(Correction, ciFailureReason(s))
+		if !ciFailed(s) {
+			return finish(Waiting, reason)
 		}
-		return finish(Waiting, reason)
+		passed, anyPassed := map[string]int{}, false
+		var reruns []int64
+		for _, run := range s.FailedRuns {
+			switch run.State {
+			case RunPending:
+				return finish(Waiting, "head CI rerun in progress; waiting: "+strings.Join(run.Checks, ", "))
+			case RunPassed:
+				anyPassed = true
+				for _, name := range run.Checks {
+					passed[name]++
+				}
+			case RunFailed:
+				if run.Attempt == 1 {
+					reruns = append(reruns, run.ID)
+				}
+			}
+		}
+		var remaining []string
+		for _, name := range s.FailedChecks {
+			if passed[name] > 0 {
+				passed[name]--
+			} else {
+				remaining = append(remaining, name)
+			}
+		}
+		if anyPassed && len(remaining) == 0 {
+			return finish(Waiting, "head CI failure unconfirmed; waiting to recheck")
+		}
+		failure := ciFailureReason(remaining)
+		if len(reruns) > 0 {
+			err := c.github.RerunFailedJobs(ctx, e.request, reruns)
+			if err == nil {
+				return finish(Waiting, "head CI failed; rerunning failed jobs once: "+strings.Join(remaining, ", "))
+			}
+			failure += "; rerun failed: " + err.Error()
+		}
+		r.Corrections = 1
+		return finish(Correction, failure)
 	}
 	stale := func() (Result, error) {
 		e.rounds++
@@ -412,9 +473,9 @@ func ciFailed(s Snapshot) bool {
 	return s.CIHead == s.Head && s.CIFailed
 }
 
-func ciFailureReason(s Snapshot) string {
-	if len(s.FailedChecks) == 0 {
+func ciFailureReason(failed []string) string {
+	if len(failed) == 0 {
 		return "head CI failed"
 	}
-	return "head CI failed: " + strings.Join(s.FailedChecks, ", ")
+	return "head CI failed: " + strings.Join(failed, ", ")
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -55,4 +56,57 @@ func TestMergeChecksSkippedCountsAsPass(t *testing.T) {
 			t.Fatalf("want not green, got %+v err=%v", result, err)
 		}
 	})
+}
+
+// TestRecordedCheckRunsWorkflowRun replays the real check-runs of 746c226 with
+// details_url and app.slug: the seven GitHub Actions jobs group under workflow
+// run 46166493122, the GitGuardian row has no run, and the recorded run reports
+// run_attempt 5. RunAttempt reports the latest attempt as completed for the
+// recorded success and its failure derivative, failed only for the latter, and
+// neither for a queued derivative.
+func TestRecordedCheckRunsWorkflowRun(t *testing.T) {
+	head := "746c22673618a98a0e3c2b246757570658336837"
+	raw, err := os.ReadFile("../../testdata/recorded/github-check-runs-actions-details.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := strings.ReplaceAll(string(raw), `"conclusion": "success"`, `"conclusion": "failure"`)
+	if failed == string(raw) {
+		t.Fatal("replacement did not match fixture formatting")
+	}
+	result, err := checkRunsOnly(t, []byte(failed)).MergeChecks(context.Background(), "vmxmy", "orca-factory", head)
+	if err != nil || !result.Failed || len(result.FailedNames) != 8 {
+		t.Fatalf("want 8 failed checks, got %+v err=%v", result, err)
+	}
+	if runs := result.FailedRuns; len(runs) != 1 || runs[0].ID != 46166493122 || len(runs[0].Checks) != 7 || slices.Contains(runs[0].Checks, "GitGuardian Security Checks") {
+		t.Fatalf("failed runs = %+v, want run 46166493122 with only its 7 Actions checks", runs)
+	}
+	run, err := os.ReadFile("../../testdata/recorded/github-actions-run-attempt.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failure := strings.ReplaceAll(string(run), `"conclusion": "success"`, `"conclusion": "failure"`)
+	queued := strings.ReplaceAll(failure, `"status": "completed"`, `"status": "queued"`)
+	if failure == string(run) || queued == failure {
+		t.Fatal("replacement did not match fixture formatting")
+	}
+	for _, tc := range []struct {
+		body              string
+		completed, failed bool
+	}{{string(run), true, false}, {failure, true, true}, {queued, false, false}} {
+		c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/repos/vmxmy/orca-factory/actions/runs/46166493122" {
+				t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if _, err := w.Write([]byte(tc.body)); err != nil {
+				t.Error(err)
+			}
+		}, Options{})
+		attempt, completed, failed, err := c.RunAttempt(context.Background(), "vmxmy", "orca-factory", 46166493122)
+		if err != nil || attempt != 5 || completed != tc.completed || failed != tc.failed {
+			t.Fatalf("run attempt = %d completed = %v failed = %v err=%v, want 5, %v, %v", attempt, completed, failed, err, tc.completed, tc.failed)
+		}
+	}
 }
