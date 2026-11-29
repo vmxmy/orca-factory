@@ -442,6 +442,10 @@ func (r *Runtime) applyResolution(ctx context.Context, t Ticket) error {
 		r.board(ctx, t, machine.PhaseMergeQueue, decision.Reason)
 		return nil
 	}
+	return r.applyMergeResolution(ctx, t, p, decision)
+}
+
+func (r *Runtime) applyMergeResolution(ctx context.Context, t Ticket, p *resolver.Record, decision resolver.Resolution) error {
 	h := decision.Handoff
 	if DeploymentBarrier(t) || t.MergeProblem != "" {
 		return r.retryResolution(ctx, t, p, "reconcile the existing deployment barrier before proposing another merge")

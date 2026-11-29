@@ -64,6 +64,12 @@ func (r *Runtime) openResolutionPR(ctx context.Context, t Ticket, p *resolver.Re
 	if !strings.HasPrefix(pr.Body, reference) {
 		return stop("PR ticket reference differs")
 	}
+	if proposal.Handoff != nil {
+		handoff := *proposal.Handoff
+		handoff.PR = pr.Number
+		proposal.Handoff = &handoff
+		return r.applyMergeResolution(ctx, t, p, proposal)
+	}
 	next := *p
 	next.Phase, next.Outcome = "waiting", "succeeded"
 	next.RetryAt = time.Time{}

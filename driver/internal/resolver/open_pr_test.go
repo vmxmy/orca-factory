@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/vmxmy/orca-factory/driver/internal/merge"
 	"github.com/vmxmy/orca-factory/driver/internal/orca"
 )
 
@@ -106,6 +107,41 @@ func TestResolverOpenPRResult(t *testing.T) {
 		}
 		if _, err := ParseResult(string(raw)); err == nil {
 			t.Fatalf("accepted head %q", head)
+		}
+	}
+}
+
+func TestResolverOpenPRHandoffParse(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	valid := func() merge.Handoff {
+		return merge.Handoff{Version: 1, TicketID: "id", Identifier: "ENG-1", Repository: "o/r", Head: head, Baseline: strings.Repeat("b", 40), Unit: "fix", QueueID: "q", Lane: 2, Attempt: 1, Run: "run", Task: "task", Worktree: "/repo/wt", GateSpec: "UNIT: fix\nSCOPE: driver/**\nCHECK: make test", GateOutput: "UNIT fix\nVERDICT green\nSTEP all\nREASON passed\nEVIDENCE test\nSCOPE driver/**\nLANE 2", ReviewOutput: `{"verdict":"green","step":"review"}`}
+	}
+	proposal := func(h *merge.Handoff) string {
+		raw, err := json.Marshal(Resolution{Action: "open-pr", Branch: "agent/ENG-1/fix", Head: head, Title: "Recover PR", Body: "Verified fix", Reason: "gate passed", Handoff: h})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	if p, err := ParseResult(proposal(nil)); err != nil || p.Handoff != nil {
+		t.Fatalf("open-pr without handoff rejected: %+v %v", p, err)
+	}
+	h := valid()
+	if p, err := ParseResult(proposal(&h)); err != nil || p.Handoff == nil || p.Handoff.QueueID != "q" {
+		t.Fatalf("open-pr with valid handoff rejected: %+v %v", p, err)
+	}
+	for name, edit := range map[string]func(*merge.Handoff){
+		"head differs": func(h *merge.Handoff) { h.Head = strings.Repeat("c", 40) },
+		"pr set":       func(h *merge.Handoff) { h.PR = 7 },
+		"no queue_id":  func(h *merge.Handoff) { h.QueueID = "" },
+		"not validated": func(h *merge.Handoff) {
+			h.GateOutput = strings.Replace(h.GateOutput, "VERDICT green", "VERDICT red", 1)
+		},
+	} {
+		h := valid()
+		edit(&h)
+		if _, err := ParseResult(proposal(&h)); err == nil {
+			t.Fatalf("accepted open-pr handoff with %s", name)
 		}
 	}
 }

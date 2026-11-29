@@ -10,12 +10,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vmxmy/orca-factory/driver/internal/config"
 	"github.com/vmxmy/orca-factory/driver/internal/feishu"
 	"github.com/vmxmy/orca-factory/driver/internal/github"
 	"github.com/vmxmy/orca-factory/driver/internal/issues"
 	"github.com/vmxmy/orca-factory/driver/internal/machine"
+	"github.com/vmxmy/orca-factory/driver/internal/merge"
 	"github.com/vmxmy/orca-factory/driver/internal/resolver"
 	"github.com/vmxmy/orca-factory/driver/internal/task"
 )
@@ -240,6 +242,114 @@ func TestResolverOpenPR(t *testing.T) {
 			}
 			if (mode == "missing" || mode == "mismatch") && lookups != 0 {
 				t.Fatal("looked up PR before confirming head")
+			}
+		})
+	}
+}
+
+func TestResolverOpenPRWithHandoffEntersMergeQueue(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	var pr github.PullRequest
+	if err := json.Unmarshal(recorded(t, "github-pr-open-clean.json"), &pr); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"accepted", "gate-spec-differs"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := context.Background()
+			base := newFeishuClaimBase(t, true)
+			feishuServer := httptest.NewServer(base)
+			t.Cleanup(feishuServer.Close)
+			client, err := feishu.New(feishu.Options{Endpoint: feishuServer.URL, AppID: "cli_test", AppSecret: "secret"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			store, err := issues.NewFeishu(ctx, client, "BASE_TOKEN", "https://ledger.example/base/BASE_TOKEN", feishuClaimRepo, issues.FeishuOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tasks, err := store.List(ctx)
+			if err != nil || len(tasks) != 1 {
+				t.Fatalf("ticket list: %+v %v", tasks, err)
+			}
+			created := tasks[0]
+			branch := "agent/" + created.Identifier + "/executor"
+			opened := pr
+			opened.Head.Ref, opened.Head.Repo.FullName, opened.Base.Repo.FullName = branch, "o/r", "o/r"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.Contains(r.URL.Path, "/commits/"):
+					_ = json.NewEncoder(w).Encode(map[string]string{"sha": pr.Head.SHA})
+				case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/pulls"):
+					_ = json.NewEncoder(w).Encode([]github.PullRequest{})
+				case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/pulls"):
+					var input github.CreatePRRequest
+					if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+						t.Error(err)
+					}
+					opened.Body = input.Body
+					_ = json.NewEncoder(w).Encode(opened)
+				case r.Method == "GET" && strings.HasSuffix(r.URL.Path, fmt.Sprintf("/pulls/%d", pr.Number)):
+					_ = json.NewEncoder(w).Encode(opened)
+				default:
+					t.Errorf("unexpected %s %s", r.Method, r.URL)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			gh, err := github.New(github.Options{BaseURL: server.URL, HTTPClient: server.Client(), Token: func(context.Context) (string, error) { return "test", nil }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wakeRoot := t.TempDir()
+			runtime := &Runtime{GitHub: gh, Orca: &fakeOrca{}, StateRoot: wakeRoot, Clients: map[string]issues.Store{"/repo": store}, Repositories: map[string]config.Repository{"/repo": {Env: map[string]string{"AGENT_GH_REPO": "o/r"}}}}
+			spec := "UNIT: executor\nSCOPE: driver/**\nCHECK: make test\nCHECK_IS_NEW_TEST: no\nCHECK_TEST_FILES: \nCHECK_ASSERTION: \nLANE: 2\n"
+			if mode == "gate-spec-differs" {
+				spec = strings.Replace(spec, "CHECK: make test", "CHECK: true", 1)
+			}
+			h := merge.Handoff{Version: 1, TicketID: created.ID, Identifier: created.Identifier, Repository: "o/r", Head: pr.Head.SHA, Baseline: strings.Repeat("b", 40), Unit: "executor", QueueID: "q-open-pr", Lane: 2, Attempt: 1, EnqueuedAt: time.Now(), Run: "run", Task: "task", Worktree: "/repo/wt", GateSpec: spec, GateOutput: "UNIT executor\nVERDICT green\nSTEP all\nREASON passed\nEVIDENCE test\nSCOPE driver/**\nLANE 2", ReviewOutput: `{"verdict":"green","step":"review"}`}
+			raw, _ := json.Marshal(resolver.Resolution{Action: "open-pr", Branch: branch, Head: pr.Head.SHA, Title: "Recover PR", Body: "Verified fix", Reason: "gate passed", Handoff: &h})
+			ticket := Ticket{ID: created.ID, Identifier: created.Identifier, Repo: "/repo", Owner: machine.OwnerResolver, Phase: machine.PhaseResolver, Resolution: &resolver.Record{Version: 1, Attempt: 2, Phase: "result", Result: string(raw)}}
+			initial, _ := json.Marshal(ticket.Resolution)
+			base.mu.Lock()
+			base.rows["tblE"] = []map[string]any{{
+				"_id": "recE0", "票据": []feishu.LinkRef{{ID: "recA"}},
+				"创建时间": "2026-10-15T00:09:00.000+08:00", "修改时间": "2026-10-15T00:09:00.000+08:00",
+				"正文": "阶段: Agent处置\n归属: 处置Agent\n" + resolver.Prefix + string(initial),
+			}}
+			base.mu.Unlock()
+			if err := runtime.applyResolution(ctx, ticket); err != nil {
+				t.Fatal(err)
+			}
+			base.mu.Lock()
+			rows := base.rows["tblE"]
+			body, _ := rows[len(rows)-1]["正文"].(string)
+			base.mu.Unlock()
+			if strings.Contains(body, "处置要求: 等待 CI 并提交 merge handoff") {
+				t.Fatalf("handoff proposal still waits for another resolver: %q", body)
+			}
+			if _, err := os.Stat(filepath.Join(wakeRoot, wakeFile)); err == nil {
+				t.Fatal("handoff proposal woke another resolver")
+			}
+			record, err := readResolution([]task.Comment{{Body: body}})
+			if err != nil || record == nil {
+				t.Fatalf("missing receipt: %q %v", body, err)
+			}
+			if mode == "gate-spec-differs" {
+				if strings.Contains(body, merge.HandoffPrefix) || record.Phase != "waiting" || record.Outcome != "failed" || !strings.Contains(record.Result, "gate_spec") {
+					t.Fatalf("gate_spec mismatch not retried: %+v %q", record, body)
+				}
+				return
+			}
+			_, frozen, ok := strings.Cut(body, merge.HandoffPrefix)
+			if !ok {
+				t.Fatalf("missing merge handoff: %q", body)
+			}
+			var got merge.Handoff
+			if err := json.Unmarshal([]byte(strings.SplitN(frozen, "\n", 2)[0]), &got); err != nil || got.PR != pr.Number || got.QueueID != h.QueueID {
+				t.Fatalf("handoff PR not filled: %+v %v", got, err)
+			}
+			if !strings.Contains(body, "阶段: "+string(machine.PhaseMergeQueue)+"\n归属: "+string(machine.OwnerMerge)+"\n") || record.Phase != "applied" {
+				t.Fatalf("ticket not handed to merge lane: %+v %q", record, body)
 			}
 		})
 	}
