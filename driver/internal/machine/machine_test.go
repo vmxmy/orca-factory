@@ -3,6 +3,7 @@ package machine
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -21,8 +22,8 @@ func TestScenarios(t *testing.T) {
 		{"unsure", []Event{EvClaim, EvReadFail, EvTick, EvTick, EvWorkerOK}, "分支检查", "执行器", 1, 0, 0, 0},
 		{"claude", []Event{EvClaim, EvWorkerOK, EvBranchOK, EvGateGreen, "pauseClaude", EvReviewGreen, "pauseClaude", EvReviewGreen, EvOpenPR, EvMerge}, "已合并", "无", 1, 0, 0, 0},
 		{"budget", []Event{EvClaim, EvWorkerOK, EvBranchOK, EvGateGreen, EvReviewEmpty, EvReviewEmpty, EvReviewEmpty}, "Agent处置", "处置Agent", 1, 0, 3, 0},
-		{"scope extended", []Event{EvClaim, EvWorkerScopeExtended}, "写 correction", "执行器", 1, 1, 0, 0},
-		{"scope extension budget", []Event{EvClaim, EvWorkerScopeExtended, EvSessionOK, EvWorkerScopeExtended, EvSessionOK, EvWorkerScopeExtended, EvSessionOK, EvWorkerScopeExtended}, "Agent处置", "处置Agent", 1, 4, 0, 0},
+		{"scope extended", []Event{EvClaim, EvWorkerScopeExtended}, "写 correction", "执行器", 1, 0, 0, 0},
+		{"scope extension does not consume corrections", []Event{EvClaim, EvWorkerScopeExtended, EvSessionOK, EvWorkerScopeExtended, EvSessionOK, EvWorkerScopeExtended, EvSessionOK, EvWorkerScopeExtended}, "写 correction", "执行器", 1, 0, 0, 0},
 		{"scope blocked", []Event{EvClaim, EvWorkerScopeBlocked}, "Agent处置", "处置Agent", 1, 0, 0, 0},
 		{"fake", []Event{"toggleManual", EvClaim, EvWorkerOK, EvBranchOK, EvGateGreen, EvReviewGreen, EvOpenPR, EvTick}, "Agent处置", "处置Agent", 1, 0, 0, 0},
 	}
@@ -147,6 +148,29 @@ func TestWorkerWatchdogOverrunEvent(t *testing.T) {
 		var rejected Rejected
 		if _, _, err := Step(state, EvWorkerOverrun, DefaultLimits); !errors.As(err, &rejected) {
 			t.Fatalf("%s accepted overrun: err=%v", name, err)
+		}
+	}
+}
+
+func TestScopeExtendedDoesNotChargeCorrection(t *testing.T) {
+	for _, prior := range []int{0, 1} {
+		state := Initial()
+		state, _, err := Step(state, EvClaim, DefaultLimits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state.Corrections = prior
+		for i := range 3 {
+			next, effects, err := Step(state, EvWorkerScopeExtended, DefaultLimits)
+			if err != nil {
+				t.Fatalf("prior %d extension %d: %v", prior, i, err)
+			}
+			if next.Corrections != prior || next.Phase != PhaseCorrection || !slices.Contains(effects, "start-coordinator-session-for-correction") || slices.Contains(effects, "escalate-tier") {
+				t.Fatalf("prior %d extension %d: corrections=%d phase=%q effects=%v", prior, i, next.Corrections, next.Phase, effects)
+			}
+			if state, _, err = Step(next, EvSessionOK, DefaultLimits); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 }

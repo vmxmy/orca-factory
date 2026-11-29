@@ -156,13 +156,13 @@ worker 需要修改 SCOPE 外文件时，在 `worker_done --outcome failed` 的�
 
 生效模式为 `auto` 时，执行器对有效的 `SCOPE-BLOCKED` 申请使用处置阶段的确定性规则。在 `manual` 或缺省模式下，仓库 `AGENT_AUTO_REVIEW` 的逗号分隔列表中只要有一项去掉首尾空白后等于 `scope` 或 `top`，也优先使用这套规则。两种情况都无需 `resolver-state` 记录或 `AGENT_WORKER_AUTO_SCOPE` 开关。申请每次最多 10 个仓库内字面路径，不得命中 lane 3 或控制文件；worker、普通处置和终审合计每票最多自动批准 4 次。票未取消、具有 SCOPE 和 LANE 预判、合并证据有效、部署屏障未暂停，且没有冻结的合并 spec，才能批准。控制文件排除规则与下方自动扩 SCOPE 一节相同，任何条件不满足都整批转处置 Agent。
 
-批准时先写一条 `扩SCOPE：worker-auto <RFC3339>` 审计评论，附条件、批准次数与路径，再更新票面、简报和 gate spec，通过 `workerScopeExtended` 进入 correction。该评论计入处置阶段的批准上限，但不含归属、阶段或 `resolver-state` 行。正常重试遇到票面已包含的路径不重复写入。读写失败停止执行，写入故障窗口沿用已有 worker 扩展流程。
+批准时先写一条 `扩SCOPE：worker-auto <RFC3339>` 审计评论，附条件、批准次数与路径，再更新票面、简报和 gate spec，通过 `workerScopeExtended` 进入 correction，不计 correction，按原档位重派。该评论计入处置阶段的批准上限，但不含归属、阶段或 `resolver-state` 行。正常重试遇到票面已包含的路径不重复写入。读写失败停止执行，写入故障窗口沿用已有 worker 扩展流程。
 
 在 driver 进程环境设置 `AGENT_WORKER_AUTO_SCOPE=1` 可启用安全文件自动扩 SCOPE，默认关闭，其他值也视为关闭。该开关从进程环境读取，仅写入 `agent-graph.env` 不会生效。在 `manual` 或缺省模式下，若仓库没有显式配置 `scope` 或 `top`（包括仅配置 `release`），才由此开关决定是否使用下面的白名单。开关关闭时直接转处置 Agent。
 
 启用后，执行器只自动批准已有字面 Go 源文件同目录的 `*_test.go` 和 `README.md`，类别分别是「同包 Go 测试」和「同包 README」。原 SCOPE 中的 glob 和测试文件不能作为同包依据。所有申请路径仍须通过 intake 共用的字面路径与 lane 3 校验。路径任一段为 `.github`、`agent-gates`、`deploy`、`prod`、`production`、`migrations`、`data`，以 `.env` 开头，或含 `secret`、`credential` 时拒绝自动扩展，比较不区分大小写。混入任何非安全文件就整批交处置 Agent，取消的票、票面 lane 3、缺少 SCOPE 或已有冻结合并 spec 的票也不自动扩展。
 
-自动批准先写审计评论，每个文件一行 `自动扩 SCOPE：<路径>，依据：<类别>`，再更新票面 SCOPE、当前简报和 gate spec。票面 SCOPE 已包含这些路径时，不再写评论和票面。评论成功但写票面失败后重试，会再写一条相同审计评论。任一读写失败都会停止本次执行，不派 correction。成功后通过 `workerScopeExtended` 进入 correction，消耗一次 correction，不消耗 infra，仍受 correction 总次数限制。后续 gate、审查、CI 和 SCOPE 校验照常执行，凭据、生产 DDL 与数据不在自动批准范围内。
+自动批准先写审计评论，每个文件一行 `自动扩 SCOPE：<路径>，依据：<类别>`，再更新票面 SCOPE、当前简报和 gate spec。票面 SCOPE 已包含这些路径时，不再写评论和票面。评论成功但写票面失败后重试，会再写一条相同审计评论。任一读写失败都会停止本次执行，不派 correction。自动模式（`AutoApproveWorkerScope`）批准后通过 `workerScopeExtended` 进入 correction，不计 correction、不升档、不开 correction 会话，执行器代写一段固定说明作为本轮 correction 文本后按原档位重派 worker，次数受每票自动批准上限约束。`AGENT_WORKER_AUTO_SCOPE` 旧开关批准后按 `workerFail` 进入 correction，仍消耗一次 correction，不消耗 infra，受 correction 总次数限制。后续 gate、审查、CI 和 SCOPE 校验照常执行，凭据、生产 DDL 与数据不在自动批准范围内。
 
 
 correction coordinator 判定打回停滞时也不再派 worker。它读「历史 FAIL 摘要」，同一失败反复出现、写不出新做法时，在 correction 文件首行写 `STALLED: <理由>`。执行器读第一个非空行，在第 2 次及以后的 correction 读到这一行时写 `correctionStalled` 转移，把票交给处置 Agent，账本证据带 `停滞判断: <理由>`，correction 次数不再增加。第 1 次 correction 写出的 STALLED 按没有 correction 计一次基础设施预算。这个判断只能提前转处置，不重派、不放行。
