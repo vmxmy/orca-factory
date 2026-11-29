@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -164,6 +167,72 @@ func TestReapFailureStreakNotifies(t *testing.T) {
 	expect()
 	round(77*time.Minute, first)
 	expect("a/OF-1@09:02:00: close 失败")
+}
+
+func TestReapFailureNoticeRedactsCredentials(t *testing.T) {
+	var mu sync.Mutex
+	var texts []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/tenant_access_token/internal") {
+			_, _ = w.Write([]byte(feishuTokenIssued))
+			return
+		}
+		if r.Method != http.MethodPost || r.URL.Path != "/open-apis/im/v1/messages" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.Error(w, "unexpected request", http.StatusNotFound)
+			return
+		}
+		var body struct {
+			Content string `json:"content"`
+		}
+		var content struct {
+			Text string `json:"text"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := json.Unmarshal([]byte(body.Content), &content); err != nil {
+			t.Error(err)
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		texts = append(texts, content.Text)
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"code":0,"data":{"message_id":"om_1"}}`))
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AGENT_DRIVER_STATE_ROOT", t.TempDir())
+	t.Setenv("AGENT_FEISHU_ENDPOINT", server.URL)
+	t.Setenv("AGENT_FEISHU_APP_ID", "app")
+	t.Setenv("AGENT_FEISHU_APP_SECRET", "secret")
+	t.Setenv("AGENT_FEISHU_NOTIFY_CHAT", "oc_chat")
+
+	now := time.Date(2026, 11, 29, 1, 0, 0, 0, time.UTC)
+	rt := &Runtime{Now: func() time.Time { return now }}
+	ticket := Ticket{Identifier: "OF-695", Repo: "/repo"}
+	reapErr := errors.New("orca terminal close: Bearer SECRET1 failed; clone https://bot:SECRET2@git.example/r; token ghp_SECRET3")
+	if err := rt.NotifyReapFailure(context.Background(), ticket, now.Add(-16*time.Minute), reapErr); err != nil {
+		t.Fatalf("NotifyReapFailure: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(texts) != 1 {
+		t.Fatalf("sent %q, want exactly one message", texts)
+	}
+	for _, want := range []string{"OF-695", "16 分钟", "[REDACTED]", "dead process reap failed"} {
+		if !strings.Contains(texts[0], want) {
+			t.Errorf("notice %q lacks %q", texts[0], want)
+		}
+	}
+	for _, secret := range []string{"SECRET1", "SECRET2", "SECRET3"} {
+		if strings.Contains(texts[0], secret) {
+			t.Errorf("notice %q leaks %q", texts[0], secret)
+		}
+	}
 }
 
 type reapOrca struct {
