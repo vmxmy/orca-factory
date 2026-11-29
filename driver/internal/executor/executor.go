@@ -26,6 +26,7 @@ import (
 	"github.com/vmxmy/orca-factory/driver/internal/orca"
 	"github.com/vmxmy/orca-factory/driver/internal/resolver"
 	"github.com/vmxmy/orca-factory/driver/internal/status"
+	"github.com/vmxmy/orca-factory/driver/internal/task"
 )
 
 type Orca interface {
@@ -596,7 +597,7 @@ func (e *Executor) execute(ctx context.Context, t Ticket, restored *checkpoint, 
 			if report.Provenance == provenanceExecutorModel {
 				corrector = e.modelRedo(report.Body)
 			} else if event == machine.EvWorkerScopeExtended {
-				corrector = e.redo("SCOPE 已自动扩展：" + strings.Join(scopeBlocked, " ") + "。上一派工因 SCOPE 外文件停下，不是实现失败。在当前分支已有工作的基础上继续完成原简报。\n")
+				corrector = e.scopeRedo(scopeBlocked, result.State.Corrections)
 			}
 			again, correctionErr := corrector.correct(ctx, c, t, &result, &cp, brief, failureCause, failureSummary, report, transition)
 			if correctionErr != nil {
@@ -1138,6 +1139,27 @@ type noteRecovery struct {
 
 func (r noteRecovery) Correction(_ context.Context, req CorrectionRequest) error {
 	return os.WriteFile(req.Path, []byte(r.note), 0o600)
+}
+
+// scopeRedo redoes an auto-approved SCOPE extension at correction n's tier.
+// It charges no correction, so correction n's tier change, announced when
+// n began, must not be announced again.
+func (e *Executor) scopeRedo(files []string, corrections int) *Executor {
+	redo := *e.redo("SCOPE 已自动扩展：" + strings.Join(files, " ") + "。上一派工因 SCOPE 外文件停下，不是实现失败。在当前分支已有工作的基础上继续完成原简报。\n")
+	redo.Issues = settledTierIssues{Store: e.Issues, prefix: fmt.Sprintf("correction %d → 升至 ", corrections)}
+	return &redo
+}
+
+type settledTierIssues struct {
+	issues.Store
+	prefix string
+}
+
+func (s settledTierIssues) CreateComment(ctx context.Context, id, body string) (task.Comment, error) {
+	if strings.HasPrefix(body, s.prefix) {
+		return task.Comment{}, nil
+	}
+	return s.Store.CreateComment(ctx, id, body)
 }
 
 // parkModel records the model reason before releasing the ticket's ownership,
