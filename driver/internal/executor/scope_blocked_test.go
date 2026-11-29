@@ -155,6 +155,9 @@ func TestWorkerScopeBlockedAutoRule(t *testing.T) {
 			if !strings.Contains(store.description, "## SCOPE\n"+wantScope+"\n") || result.State.Corrections != 0 || recovery.sessions != 0 || recovery.children != 1 || len(o.starts) != 2 || result.State.Infra != 0 {
 				t.Fatalf("auto request did not extend scope and enter correction: face=%q state=%+v sessions=%d", store.description, result.State, recovery.sessions)
 			}
+			if len(o.workerRequests) != 2 || o.workerRequests[0] == o.workerRequests[1] {
+				t.Fatalf("scope redispatch reused request id: %q", o.workerRequests)
+			}
 			if strings.Count(comments, "扩SCOPE：worker-auto ") != 1 || strings.Contains(comments, "Agent处置: ") || !strings.Contains(comments, "路径："+docs) {
 				t.Fatalf("audit or ownership: %q", comments)
 			}

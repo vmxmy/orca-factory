@@ -568,11 +568,15 @@ func (e *Executor) execute(ctx context.Context, t Ticket, restored *checkpoint, 
 				}
 			}
 		}
+		redispatch := event == machine.EvWorkerScopeExtended
 		if report.Provenance == provenanceExecutorUnstarted || report.Provenance == provenanceExecutorModel {
+			redispatch = true
 			event = machine.EvWorkerUnstarted
 			if report.Provenance == provenanceExecutorModel {
 				event = machine.EvWorkerModelUnavailable
 			}
+		}
+		if redispatch {
 			next := cp
 			next.Restarts++
 			if err = saveCheckpoint(c, t, next); err != nil {
