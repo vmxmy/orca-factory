@@ -152,6 +152,18 @@ func TestReapFailureStreakNotifies(t *testing.T) {
 	round(58*time.Minute, first, second)
 	round(59*time.Minute, first, second)
 	expect("a/OF-1@08:42:00: close 失败", "b/OF-1@08:42:00: close 失败", "a/OF-1@08:42:00: close 失败", "b/OF-1@08:42:00: close 失败")
+
+	b.notified = nil
+	round(60*time.Minute, first)
+	expect()
+	b.verdict = orca.LivenessNone
+	round(61*time.Minute, first)
+	b.verdict = orca.LivenessDead
+	round(62*time.Minute, first)
+	round(77*time.Minute-time.Second, first)
+	expect()
+	round(77*time.Minute, first)
+	expect("a/OF-1@09:02:00: close 失败")
 }
 
 type reapOrca struct {

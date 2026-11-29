@@ -40,11 +40,12 @@ func (s *Scheduler) heartbeat(ctx context.Context, t Ticket, problems *[]error) 
 		return beatLegacy
 	}
 	verdict, err := backend.Liveness(ctx, t)
+	key := t.Repo + "\x00" + t.Identifier
 	if verdict == orca.LivenessNone && err == nil {
+		delete(s.reapFailures, key)
 		return beatLegacy
 	}
 	s.decision(t, "heartbeat", "", "terminal", t.Terminal, "run", t.Run, "result", verdict, "err", err)
-	key := t.Repo + "\x00" + t.Identifier
 	switch verdict {
 	case orca.LivenessDead:
 		if err := backend.ReapDead(ctx, t); err != nil {
