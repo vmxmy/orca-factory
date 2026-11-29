@@ -1,0 +1,159 @@
+{
+  "request": {
+    "body": null,
+    "method": "GET",
+    "params": {
+      "page_size": 50,
+      "record_id": "reczz28fK7txuf5K",
+      "table_id": "tblmC0IWUj4QJ3b6"
+    },
+    "path": "/open-apis/base/v3/bases/BASE_TOKEN/record_history"
+  },
+  "response": {
+    "data": {
+      "has_more": false,
+      "items": [
+        {
+          "activity_type": "update",
+          "create_time": 1795920612,
+          "field_changes": [
+            {
+              "after": "",
+              "before": [
+                "auto-impl"
+              ],
+              "field_id": "flddNLZJhT",
+              "field_name": "标签",
+              "field_type": "MultiSelect"
+            },
+            {
+              "after": "Done",
+              "before": "In Progress",
+              "field_id": "fldfoczuGV",
+              "field_name": "状态",
+              "field_type": "SingleSelect"
+            }
+          ],
+          "operator": "Orca-Factory",
+          "rev": 5136
+        },
+        {
+          "activity_type": "update",
+          "create_time": 1795919976,
+          "field_changes": [
+            {
+              "after": [
+                "auto-impl"
+              ],
+              "before": [
+                "auto-failed",
+                "auto-impl"
+              ],
+              "field_id": "flddNLZJhT",
+              "field_name": "标签",
+              "field_type": "MultiSelect"
+            }
+          ],
+          "operator": "Orca-Factory",
+          "rev": 5135
+        },
+        {
+          "activity_type": "update",
+          "create_time": 1795919620,
+          "field_changes": [
+            {
+              "after": "验收断言：\n- `TestStartMergeCorrectionLostCheckpointReconcilesChild` 四个子测试（running、completed、unknown、ambiguous）的断言原样保留：starts、children、sessions 计数，`completed` 恢复到合并归属且 `Corrections == 1`，其余三种不被接受。\n- 这个测试不再用墙钟期限结束等待。做法：`ctx, cancel := context.WithCancel(context.Background())`，`e.Sleep` 在被调用时 `cancel()` 并返回 `ctx.Err()`，第一次进入等待就结束 `Start`。如果 `completed` 路径也会调 `Sleep` 导致断言失败，改为只在第 N 次调用时取消，N 写成常量并注释原因。不得换成更长的 `WithTimeout`（running 等三种状态会忙等到期满）。\n- `TestGitHubCLIConfiguredHTTPTimeout`：`http_timeout` 改为 `\"1s\"`；服务端处理函数阻塞到 `r.Context().Done()` 或 10 秒，不再 200 毫秒后返回 `[]`；等待服务端取消信号的上限从 1 秒放宽到 10 秒。两个子命令仍断言进程以错误退出、且服务端看到了取消。配置被忽略时（默认期限远大于 10 秒），子测试照旧失败。\n- 不改任何非测试代码。\n\n步骤：\n1. 只改上面两个测试函数。\n2. 运行 `make race PACKAGES='./internal/executor ./cmd/driver' TEST_ARGS=\"-run 'TestStartMergeCorrectionLostCheckpointReconcilesChild|TestGitHubCLIConfiguredHTTPTimeout' -count=10\"` 与 `make test PACKAGES='./internal/executor ./cmd/driver'`。\n3. 审查口径（封闭清单）：red 的依据只有：违反本票断言；改了非测试代码；四个子测试的计数或归属断言被删改；`TestGitHubCLIConfiguredHTTPTimeout` 在配置被忽略时不再失败。以下明确不算 red，写进 PR 正文：测试多耗 1～2 秒；本机复现不了原失败；其他包的偶发失败；`http_timeout` 取 1 秒而不是别的值。\n4. 收敛：只改测试，约 15 行。",
+              "before": "断言：\n- `TestStartMergeCorrectionLostCheckpointReconcilesChild` 四个子测试（running、completed、unknown、ambiguous）的断言原样保留：starts、children、sessions 计数，`completed` 恢复到合并归属且 `Corrections == 1`，其余三种不被接受。\n- 这个测试不再用墙钟期限结束等待。做法：`ctx, cancel := context.WithCancel(context.Background())`，`e.Sleep` 在被调用时 `cancel()` 并返回 `ctx.Err()`，第一次进入等待就结束 `Start`。如果 `completed` 路径也会调 `Sleep` 导致断言失败，改为只在第 N 次调用时取消，N 写成常量并注释原因。不得换成更长的 `WithTimeout`（running 等三种状态会忙等到期满）。\n- `TestGitHubCLIConfiguredHTTPTimeout`：`http_timeout` 改为 `\"1s\"`；服务端处理函数阻塞到 `r.Context().Done()` 或 10 秒，不再 200 毫秒后返回 `[]`；等待服务端取消信号的上限从 1 秒放宽到 10 秒。两个子命令仍断言进程以错误退出、且服务端看到了取消。配置被忽略时（默认期限远大于 10 秒），子测试照旧失败。\n- 不改任何非测试代码。\n\n步骤：\n1. 只改上面两个测试函数。\n2. 运行 `make race PACKAGES='./internal/executor ./cmd/driver' TEST_ARGS=\"-run 'TestStartMergeCorrectionLostCheckpointReconcilesChild|TestGitHubCLIConfiguredHTTPTimeout' -count=10\"` 与 `make test PACKAGES='./internal/executor ./cmd/driver'`。\n3. 审查口径（封闭清单）：red 的依据只有：违反本票断言；改了非测试代码；四个子测试的计数或归属断言被删改；`TestGitHubCLIConfiguredHTTPTimeout` 在配置被忽略时不再失败。以下明确不算 red，写进 PR 正文：测试多耗 1～2 秒；本机复现不了原失败；其他包的偶发失败；`http_timeout` 取 1 秒而不是别的值。\n4. 收敛：只改测试，约 15 行。",
+              "field_id": "fldkvMs2W1",
+              "field_name": "要做",
+              "field_type": "Text"
+            },
+            {
+              "after": "sha256:fdb1bf348f5d7a15339b83c23fd0cbe4c006ea038110702042918304183e7473",
+              "before": "sha256:ca0955c91a935cbe874cd53f7234920d2b2db28df3e7692eab3c3294fa6fd161",
+              "field_id": "fldrQtvkov",
+              "field_name": "纳管指纹",
+              "field_type": "Text"
+            }
+          ],
+          "operator": "Orca-Factory",
+          "rev": 5134
+        },
+        {
+          "activity_type": "update",
+          "create_time": 1795918831,
+          "field_changes": [
+            {
+              "after": [
+                "auto-failed",
+                "auto-impl"
+              ],
+              "before": [
+                "auto-impl",
+                "ready-for-agent"
+              ],
+              "field_id": "flddNLZJhT",
+              "field_name": "标签",
+              "field_type": "MultiSelect"
+            }
+          ],
+          "operator": "Orca-Factory",
+          "rev": 5132
+        },
+        {
+          "activity_type": "update",
+          "create_time": 1795918482,
+          "field_changes": [
+            {
+              "after": [
+                "auto-impl",
+                "ready-for-agent"
+              ],
+              "before": [
+                "ready-for-agent"
+              ],
+              "field_id": "flddNLZJhT",
+              "field_name": "标签",
+              "field_type": "MultiSelect"
+            },
+            {
+              "after": "In Progress",
+              "before": "Todo",
+              "field_id": "fldfoczuGV",
+              "field_name": "状态",
+              "field_type": "SingleSelect"
+            }
+          ],
+          "operator": "Orca-Factory",
+          "rev": 5131
+        },
+        {
+          "activity_type": "update",
+          "create_time": 1795918260,
+          "field_changes": [
+            {
+              "after": [
+                "ready-for-agent"
+              ],
+              "before": "",
+              "field_id": "flddNLZJhT",
+              "field_name": "标签",
+              "field_type": "MultiSelect"
+            }
+          ],
+          "operator": "Orca-Factory",
+          "rev": 5130
+        },
+        {
+          "activity_type": "create",
+          "create_time": 1795918250,
+          "field_changes": null,
+          "operator": "Orca-Factory",
+          "rev": 5129
+        }
+      ]
+    },
+    "identity": "user",
+    "ok": true
+  }
+}

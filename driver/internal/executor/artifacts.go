@@ -222,11 +222,13 @@ func ParseTicket(id, identifier, title, description string) (Ticket, error) {
 			}
 			continue
 		}
-		if ok && key == "断言" {
+		// 要做 keeps its own 断言 lines and ### subheadings, matching Feishu intake validation.
+		inTodo := section == "要做"
+		if ok && key == "断言" && !inTodo {
 			section = ""
 			continue
 		}
-		if heading {
+		if heading && (!inTodo || len(trimmed)-len(strings.TrimLeft(trimmed, "#")) <= 2) {
 			section = ""
 		}
 		if section != "" {
