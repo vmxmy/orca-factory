@@ -11,7 +11,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/vmxmy/orca-factory/driver/internal/config"
 	"github.com/vmxmy/orca-factory/driver/internal/feishu"
@@ -19,7 +18,6 @@ import (
 	"github.com/vmxmy/orca-factory/driver/internal/machine"
 	"github.com/vmxmy/orca-factory/driver/internal/maintenance"
 	"github.com/vmxmy/orca-factory/driver/internal/resolver"
-	"github.com/vmxmy/orca-factory/driver/internal/runx"
 	"github.com/vmxmy/orca-factory/driver/internal/status"
 	"github.com/vmxmy/orca-factory/driver/internal/task"
 )
@@ -224,23 +222,26 @@ func sendNoticeText(ctx context.Context, env map[string]string, text string) (bo
 	return true, sender.SendText(ctx, chat, text)
 }
 
-var noticeURL = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s"'<>]*`)
-var noticeField = regexp.MustCompile(`(?i)([a-z0-9_.-]*(?:token|secret|passw|pwd|key|auth|credential|cookie|session|sig)[a-z0-9_.-]*["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;&"'<>]+)`)
-var noticeOpaque = regexp.MustCompile(`[A-Za-z0-9_+/=-]{24,}`)
+var noticePlainWord = regexp.MustCompile(`^\(?(?:[A-Za-z]+(?:-[A-Za-z]+)*|[0-9]{1,3})[.,;:)]*$`)
+var noticeSecretWord = regexp.MustCompile(`(?i)token|secret|passw|pwd|key|auth|credential|cookie|session|sig|bearer|basic`)
 
-// noticeError keeps credentials out of chat text: URLs go whole, since a
-// path or query can carry a token, and so do secret-named values and long
-// opaque strings. The full error stays in the journal.
+// noticeError keeps credentials out of chat text by allowlist rather than by
+// guessing credential shapes: plain words and short numbers stay, any other
+// word is masked, and the text ends at the first secret-named word because
+// its value may itself be a plain word. The full error stays in the journal.
 func noticeError(err error) string {
-	text := runx.RedactDiagnostic(err.Error())
-	text = noticeURL.ReplaceAllString(text, "[REDACTED]")
-	text = noticeField.ReplaceAllString(text, "${1}[REDACTED]")
-	return noticeOpaque.ReplaceAllStringFunc(text, func(s string) string {
-		if strings.ContainsAny(s, "0123456789") && strings.IndexFunc(s, unicode.IsLetter) >= 0 {
-			return "[REDACTED]"
+	var kept []string
+	for _, word := range strings.Fields(err.Error()) {
+		switch {
+		case noticeSecretWord.MatchString(word):
+			return strings.Join(append(kept, "[REDACTED]"), " ")
+		case noticePlainWord.MatchString(word):
+			kept = append(kept, word)
+		default:
+			kept = append(kept, "[REDACTED]")
 		}
-		return s
-	})
+	}
+	return strings.Join(kept, " ")
 }
 
 // NotifyReapFailure tells the ticket's repository chat that its dead process
