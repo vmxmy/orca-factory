@@ -332,6 +332,15 @@ func (b *statusBackend) NotifyHostMemory(ctx context.Context, memory status.Host
 	return nil
 }
 
+func (b *statusBackend) NotifyReapFailure(ctx context.Context, ticket scheduler.Ticket, since time.Time, reapErr error) error {
+	if source, ok := b.Backend.(interface {
+		NotifyReapFailure(context.Context, scheduler.Ticket, time.Time, error) error
+	}); ok {
+		return source.NotifyReapFailure(ctx, ticket, since, reapErr)
+	}
+	return nil
+}
+
 // Liveness and ReapDead keep the Runtime's heartbeat evidence visible through
 // the wrapper; a backend without it leaves terminal and dispatch evidence.
 func (b *statusBackend) Liveness(ctx context.Context, ticket scheduler.Ticket) (orca.Liveness, error) {

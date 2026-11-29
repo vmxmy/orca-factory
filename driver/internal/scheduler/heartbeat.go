@@ -40,7 +40,9 @@ func (s *Scheduler) heartbeat(ctx context.Context, t Ticket, problems *[]error) 
 		return beatLegacy
 	}
 	verdict, err := backend.Liveness(ctx, t)
+	key := t.Repo + "\x00" + t.Identifier
 	if verdict == orca.LivenessNone && err == nil {
+		delete(s.reapFailures, key)
 		return beatLegacy
 	}
 	s.decision(t, "heartbeat", "", "terminal", t.Terminal, "run", t.Run, "result", verdict, "err", err)
@@ -48,12 +50,47 @@ func (s *Scheduler) heartbeat(ctx context.Context, t Ticket, problems *[]error) 
 	case orca.LivenessDead:
 		if err := backend.ReapDead(ctx, t); err != nil {
 			*problems = append(*problems, fmt.Errorf("dead process reap failed: %s: %w", t.Identifier, err))
+			s.reapFailed(ctx, key, t, err)
 			return beatSkip
 		}
+		delete(s.reapFailures, key)
 		return beatRecover
 	default:
+		delete(s.reapFailures, key)
 		return beatSkip
 	}
+}
+
+// reapFailureNotifyAfter is how long one ticket's reaps keep failing before
+// the repository chat hears about it once.
+const reapFailureNotifyAfter = 15 * time.Minute
+
+type reapStreak struct {
+	since    time.Time
+	notified bool
+}
+
+func (s *Scheduler) reapFailed(ctx context.Context, key string, t Ticket, reapErr error) {
+	now := s.clock()
+	streak, ok := s.reapFailures[key]
+	if !ok {
+		streak.since = now
+	}
+	if !streak.notified && now.Sub(streak.since) >= reapFailureNotifyAfter {
+		if notifier, ok := s.Backend.(interface {
+			NotifyReapFailure(context.Context, Ticket, time.Time, error) error
+		}); ok {
+			if err := notifier.NotifyReapFailure(ctx, t, streak.since, reapErr); err != nil {
+				s.logger().Warn("reap failure notification failed", "ticket", t.Identifier, "err", err)
+			} else {
+				streak.notified = true
+			}
+		}
+	}
+	if s.reapFailures == nil {
+		s.reapFailures = map[string]reapStreak{}
+	}
+	s.reapFailures[key] = streak
 }
 
 func (r *Runtime) beatPath(t Ticket) (string, error) {
