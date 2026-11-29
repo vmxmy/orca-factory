@@ -166,7 +166,7 @@ func TestGitHubCLIConfiguredHTTPTimeout(t *testing.T) {
 	if err := os.MkdirAll(configDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(configDir, "driver.toml"), []byte("[github]\nhttp_timeout = \"10ms\"\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(configDir, "driver.toml"), []byte("[github]\nhttp_timeout = \"1s\"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	canceled := make(chan struct{}, 2)
@@ -174,8 +174,7 @@ func TestGitHubCLIConfiguredHTTPTimeout(t *testing.T) {
 		select {
 		case <-r.Context().Done():
 			canceled <- struct{}{}
-		case <-time.After(200 * time.Millisecond):
-			_, _ = fmt.Fprint(w, `[]`)
+		case <-time.After(10 * time.Second):
 		}
 	}))
 	defer s.Close()
@@ -189,7 +188,7 @@ func TestGitHubCLIConfiguredHTTPTimeout(t *testing.T) {
 			}
 			select {
 			case <-canceled:
-			case <-time.After(time.Second):
+			case <-time.After(10 * time.Second):
 				t.Fatalf("request was not canceled by configured deadline: %v: %s", err, out)
 			}
 		})

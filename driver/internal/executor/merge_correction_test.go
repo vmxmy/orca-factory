@@ -377,9 +377,12 @@ func TestStartMergeCorrectionLostCheckpointReconcilesChild(t *testing.T) {
 			history.running = state == "running"
 			history.hide = state == "unknown"
 			history.ambiguous = state == "ambiguous"
-			e.Sleep = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
-			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
+			e.Sleep = func(ctx context.Context, _ time.Duration) error {
+				cancel()
+				return ctx.Err()
+			}
 			result, err := e.Start(ctx, ticket)
 			if len(o.starts) != 2 || recovery.children != 1 || recovery.sessions != 1 {
 				t.Fatalf("lost checkpoint duplicated repair: state=%s starts=%d children=%d sessions=%d err=%v", state, len(o.starts), recovery.children, recovery.sessions, err)
