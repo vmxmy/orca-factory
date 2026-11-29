@@ -223,7 +223,7 @@ func sendNoticeText(ctx context.Context, env map[string]string, text string) (bo
 }
 
 var noticePlainWord = regexp.MustCompile(`^\(?(?:[A-Za-z]+(?:-[A-Za-z]+)*|[0-9]{1,3})[.,;:)]*$`)
-var noticeSecretWord = regexp.MustCompile(`(?i)token|secret|passw|pwd|key|auth|credential|cookie|session|sig|bearer|basic`)
+var noticeSecretWord = regexp.MustCompile(`(?i)token|secret|pass|pwd|key|auth|cred|cookie|session|sig|bearer|basic`)
 
 // noticeError keeps credentials out of chat text by allowlist rather than by
 // guessing credential shapes: plain words and short numbers stay, any other

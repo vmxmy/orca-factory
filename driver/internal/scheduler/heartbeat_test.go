@@ -214,23 +214,35 @@ func TestReapFailureNoticeRedactsCredentials(t *testing.T) {
 	now := time.Date(2026, 11, 29, 1, 0, 0, 0, time.UTC)
 	rt := &Runtime{Now: func() time.Time { return now }}
 	ticket := Ticket{Identifier: "OF-695", Repo: "/repo"}
-	reapErr := errors.New(`orca terminal close: clone https://bot:SECRET2@git.example/r failed; GET https://example.invalid/api?access_token=SECRET4&x=1; body {"app_secret":"SECRET5"}; password=SECRET6; theme=dark; sid=leakedvalue; t-g1044SECRET8abcdefghijklmnop; ghp_SECRET3; Bearer SECRET1; Cookie: session=SECRET7; passphrase hunterword`)
-	if err := rt.NotifyReapFailure(context.Background(), ticket, now.Add(-16*time.Minute), reapErr); err != nil {
-		t.Fatalf("NotifyReapFailure: %v", err)
+	leaks := []struct{ reapErr, secret string }{
+		{"orca terminal close: clone https://bot:hiddenvalue@git.example/r failed", "hiddenvalue"},
+		{"orca terminal close: GET https://example.invalid/api?access_token=queryvalue&x=1", "queryvalue"},
+		{`orca terminal close: body {"app_secret":"jsonvalue"}`, "jsonvalue"},
+		{"orca terminal close: password=assignedvalue", "assignedvalue"},
+		{"orca terminal close: Cookie: theme=dark; sid=cookievalue", "cookievalue"},
+		{"orca terminal close: passphrase hunterword", "hunterword"},
+		{"orca terminal close: Bearer bearervalue", "bearervalue"},
+		{"orca terminal close: ghp_prefixedvalue", "prefixedvalue"},
+		{"orca terminal close: t-g1044opaquevalueabcdefghijkl", "opaquevalue"},
+	}
+	for _, leak := range leaks {
+		if err := rt.NotifyReapFailure(context.Background(), ticket, now.Add(-16*time.Minute), errors.New(leak.reapErr)); err != nil {
+			t.Fatalf("NotifyReapFailure(%q): %v", leak.reapErr, err)
+		}
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(texts) != 1 {
-		t.Fatalf("sent %q, want exactly one message", texts)
+	if len(texts) != len(leaks) {
+		t.Fatalf("sent %q, want one message per error", texts)
 	}
-	for _, want := range []string{"OF-695", "16 分钟", "[REDACTED]", "dead process reap failed", "orca terminal close"} {
-		if !strings.Contains(texts[0], want) {
-			t.Errorf("notice %q lacks %q", texts[0], want)
+	for i, leak := range leaks {
+		for _, want := range []string{"OF-695", "16 分钟", "[REDACTED]", "dead process reap failed", "orca terminal close"} {
+			if !strings.Contains(texts[i], want) {
+				t.Errorf("notice %q lacks %q", texts[i], want)
+			}
 		}
-	}
-	for _, secret := range []string{"SECRET1", "SECRET2", "SECRET3", "SECRET4", "SECRET5", "SECRET6", "SECRET7", "SECRET8", "leakedvalue", "hunterword"} {
-		if strings.Contains(texts[0], secret) {
-			t.Errorf("notice %q leaks %q", texts[0], secret)
+		if strings.Contains(texts[i], leak.secret) {
+			t.Errorf("notice %q leaks %q", texts[i], leak.secret)
 		}
 	}
 }
