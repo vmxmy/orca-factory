@@ -140,7 +140,7 @@ func TestPressureSampleExpiredWritesNothing(t *testing.T) {
 	}
 }
 
-func TestPressureDeadlineWhileDayFileLocked(t *testing.T) {
+func TestPressureAppendOutlivesSamplingDeadline(t *testing.T) {
 	state := t.TempDir()
 	day := filepath.Join(state, "pressure", "2026-11-30.jsonl")
 	writeTestFile(t, day, "{}\n")
@@ -161,22 +161,25 @@ func TestPressureDeadlineWhileDayFileLocked(t *testing.T) {
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.Local)
 	sampled := make(chan error, 1)
 	go func() { sampled <- pressureSample(ctx, t.TempDir(), state, now) }()
+	<-ctx.Done()
 	select {
 	case err := <-sampled:
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("sample: got %v, want deadline exceeded", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("pressureSample waited on the locked day file past its deadline")
+		t.Fatalf("returned before the locked append finished: %v", err)
+	case <-time.After(200 * time.Millisecond):
 	}
 	if err := syscall.Flock(int(held.Fd()), syscall.LOCK_UN); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Flock(int(held.Fd()), syscall.LOCK_EX); err != nil {
+	if err := <-sampled; err != nil {
+		t.Fatalf("append after the sampling deadline: %v", err)
+	}
+	raw, err := os.ReadFile(day)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := os.ReadFile(day); err != nil || string(got) != "{}\n" {
-		t.Fatalf("day file after the deadline: %q %v", got, err)
+	lines := bytes.Split(bytes.TrimSuffix(raw, []byte("\n")), []byte("\n"))
+	if len(lines) != 2 || string(lines[0]) != "{}" || !json.Valid(lines[1]) {
+		t.Fatalf("day file: %q", raw)
 	}
 }
 
@@ -222,7 +225,7 @@ func TestPressurePruneStaysInOpenedDir(t *testing.T) {
 	if err := os.Symlink(target, path); err != nil {
 		t.Fatal(err)
 	}
-	if err := prunePressure(context.Background(), dir, time.Date(2026, 11, 30, 12, 0, 0, 0, time.Local)); err != nil {
+	if err := prunePressure(dir, time.Date(2026, 11, 30, 12, 0, 0, 0, time.Local)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(target, "2026-11-01.jsonl")); err != nil {

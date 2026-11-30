@@ -25,7 +25,8 @@ const (
 
 func init() { Register("pressure", pressure) }
 
-// pressure appends one sample per run; the systemd timer runs it every minute.
+// pressure appends one sample per run; the systemd timer runs it every minute
+// and its TimeoutStartSec bounds the whole run.
 func pressure(args []string) int {
 	if len(args) != 0 {
 		fmt.Fprintln(os.Stderr, "usage: orca-factory-driver pressure")
@@ -45,77 +46,61 @@ func pressure(args []string) int {
 	return 0
 }
 
-// pressureSample reads host and cgroup memory under root ("" in production)
-// and appends one JSON line to <state>/pressure/<date>.jsonl. Every step that
-// can stall under memory or IO pressure (sampling, pruning, opening and
-// locking the day file) runs in preparePressure and is abandoned when ctx
-// expires. The append itself is one write that starts only before expiry and
-// is never abandoned midway, so a timed-out run leaves no half line.
+// pressureSample samples host and cgroup memory under root ("" in production)
+// within ctx and appends the line to <state>/pressure/<date>.jsonl. Only the
+// sampling is bound to ctx: an expired sample writes nothing, while pruning,
+// locking and the single append run to completion once the line is built.
 func pressureSample(ctx context.Context, root, state string, now time.Time) error {
-	type prepared struct {
-		day pressureDay
-		err error
+	line, err := samplePressure(ctx, root, now)
+	if err != nil {
+		return err
 	}
-	ready := make(chan prepared, 1)
+	return appendPressure(state, now, line)
+}
+
+// samplePressure returns as soon as ctx expires, even when a read of /proc or
+// a cgroup file is stuck; the abandoned read finishes in the background.
+func samplePressure(ctx context.Context, root string, now time.Time) ([]byte, error) {
+	type sampled struct {
+		line []byte
+		err  error
+	}
+	done := make(chan sampled, 1)
 	go func() {
-		day, err := preparePressure(ctx, root, state, now)
-		ready <- prepared{day, err}
+		line, err := pressureLine(ctx, root, now)
+		done <- sampled{line, err}
 	}()
 	select {
-	case p := <-ready:
-		if p.err != nil {
-			return p.err
-		}
-		return commitPressure(ctx, p.day)
+	case s := <-done:
+		return s.line, s.err
 	case <-ctx.Done():
-		go func() {
-			if p := <-ready; p.err == nil {
-				_ = p.day.file.Close()
-			}
-		}()
-		return ctx.Err()
+		return nil, ctx.Err()
 	}
 }
 
-// pressureDay is the locked day file and the line to append to it.
-type pressureDay struct {
-	file *os.File
-	size int64
-	line []byte
-}
-
-func preparePressure(ctx context.Context, root, state string, now time.Time) (pressureDay, error) {
-	line, err := pressureLine(ctx, root, now)
-	if err != nil {
-		return pressureDay{}, err
-	}
+func appendPressure(state string, now time.Time, line []byte) error {
 	dir, err := openPressureDir(state)
 	if err != nil {
-		return pressureDay{}, err
+		return err
 	}
-	err = prunePressure(ctx, dir, now)
-	var day pressureDay
+	err = prunePressure(dir, now)
 	if err == nil {
-		day.file, day.size, err = lockDayFile(dir, now.Format(time.DateOnly)+".jsonl")
+		err = appendDayFile(dir, now.Format(time.DateOnly)+".jsonl", line)
 	}
-	if err = errors.Join(err, dir.Close()); err != nil && day.file != nil {
-		err = errors.Join(err, day.file.Close())
-	}
-	day.line = line
-	return day, err
+	return errors.Join(err, dir.Close())
 }
 
-// commitPressure appends the line unless ctx has expired; a failed write is
-// cut back to the size before it. Closing the file releases its lock. A write
-// that outlasts ctx keeps its complete line but still reports the expiry.
-func commitPressure(ctx context.Context, day pressureDay) error {
-	err := ctx.Err()
-	if err == nil {
-		if _, err = day.file.Write(day.line); err != nil {
-			err = errors.Join(err, day.file.Truncate(day.size))
-		}
+// appendDayFile appends line with one write under the day file's lock and
+// cuts a failed or short write back to the size before it.
+func appendDayFile(dir *os.Root, name string, line []byte) error {
+	file, size, err := lockDayFile(dir, name)
+	if err != nil {
+		return err
 	}
-	return errors.Join(err, day.file.Close(), ctx.Err())
+	if _, err = file.Write(line); err != nil {
+		err = errors.Join(err, file.Truncate(size))
+	}
+	return errors.Join(err, file.Close())
 }
 
 func pressureLine(ctx context.Context, root string, now time.Time) ([]byte, error) {
@@ -374,7 +359,7 @@ func readUintFile(path string) (uint64, error) {
 
 // prunePressure removes <date>.jsonl files dated more than pressureKeepDays
 // before now and leaves every other file alone.
-func prunePressure(ctx context.Context, dir *os.Root, now time.Time) error {
+func prunePressure(dir *os.Root, now time.Time) error {
 	entries, err := fs.ReadDir(dir.FS(), ".")
 	if err != nil {
 		return err
@@ -386,9 +371,6 @@ func prunePressure(ctx context.Context, dir *os.Root, now time.Time) error {
 		day, err := time.ParseInLocation(time.DateOnly, date, now.Location())
 		if !ok || err != nil || !day.Before(cutoff) || !entry.Type().IsRegular() {
 			continue
-		}
-		if err := ctx.Err(); err != nil {
-			return err
 		}
 		if err := dir.Remove(entry.Name()); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
