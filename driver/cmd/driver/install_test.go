@@ -207,6 +207,8 @@ func TestInstallWritesAllOpsAssets(t *testing.T) {
 		"systemd/orca-factory-feishu-gateway.service":                    filepath.Join(units, "orca-factory-feishu-gateway.service"),
 		"systemd/orca-factory-driver-watch.service":                      filepath.Join(units, "orca-factory-driver-watch.service"),
 		"systemd/orca-factory-driver-watch.timer":                        filepath.Join(units, "orca-factory-driver-watch.timer"),
+		"systemd/orca-factory-pressure.service":                          filepath.Join(units, "orca-factory-pressure.service"),
+		"systemd/orca-factory-pressure.timer":                            filepath.Join(units, "orca-factory-pressure.timer"),
 		"systemd/orca-factory-driver.service.d/env.conf":                 filepath.Join(units, "orca-factory-driver.service.d/env.conf"),
 		"systemd/orca-factory-driver.service.d/git-network.conf.example": filepath.Join(units, "orca-factory-driver.service.d/git-network.conf.example"),
 		"systemd/orca-factory-driver.service.d/path.conf.example":        filepath.Join(units, "orca-factory-driver.service.d/path.conf.example"),
@@ -258,9 +260,9 @@ func TestInstallWritesAllOpsAssets(t *testing.T) {
 		t.Fatalf("second install wrote files:\nbefore %v\nafter  %v\n%s", before, after, out.String())
 	}
 	if !slices.ContainsFunc(runner.specs, func(spec runx.Spec) bool {
-		return reflect.DeepEqual(spec.Args, []string{"--user", "enable", "orca-factory-driver-watch.timer"})
+		return reflect.DeepEqual(spec.Args, []string{"--user", "enable", "orca-factory-driver-watch.timer", "orca-factory-pressure.timer"})
 	}) {
-		t.Fatalf("watch timer not enabled: %+v", runner.specs)
+		t.Fatalf("watch and pressure timers not enabled: %+v", runner.specs)
 	}
 }
 
@@ -278,7 +280,7 @@ func TestInstallBacksUpChangedAsset(t *testing.T) {
 	if err := installWith([]string{"--dry-run"}, &dry, &installFakeRunner{}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(dry.String(), "replace "+script) || !strings.Contains(dry.String(), "create "+filepath.Join(home, ".config/systemd/user/orca-factory-driver-watch.timer")) {
+	if !strings.Contains(dry.String(), "replace "+script) || !strings.Contains(dry.String(), "create "+filepath.Join(home, ".config/systemd/user/orca-factory-driver-watch.timer")) || !strings.Contains(dry.String(), "create "+filepath.Join(home, ".config/systemd/user/orca-factory-pressure.timer")) {
 		t.Fatalf("dry-run actions: %s", dry.String())
 	}
 	if err := installWith(nil, &bytes.Buffer{}, &installFakeRunner{}); err != nil {

@@ -1,0 +1,9 @@
+[Unit]
+Description=Sample Orca Factory host and cgroup pressure every minute
+
+[Timer]
+OnCalendar=*:*:00
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
