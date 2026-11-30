@@ -60,9 +60,10 @@ func pressureSample(ctx context.Context, root, state string, now time.Time) erro
 }
 
 // samplePressure returns as soon as ctx expires, even when a read of /proc or
-// a cgroup file is stuck; the abandoned read finishes in the background. A
-// sample counts as on time when it is recorded before ctx expires, however
-// late this goroutine resumes to collect it.
+// a cgroup file is stuck; the abandoned read finishes in the background. The
+// sample completes when its goroutine records it under mu; it is kept when that
+// instant is before the deadline, by the clock rather than the timer callback,
+// however late this goroutine resumes to collect it.
 func samplePressure(ctx context.Context, root string, now time.Time) ([]byte, error) {
 	var (
 		mu       sync.Mutex
@@ -70,12 +71,13 @@ func samplePressure(ctx context.Context, root string, now time.Time) ([]byte, er
 		err      error
 		recorded bool
 	)
+	deadline, bounded := ctx.Deadline()
 	done := make(chan struct{})
 	go func() {
 		sampled, sampleErr := pressureLine(ctx, root, now)
 		mu.Lock()
 		defer mu.Unlock()
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && (!bounded || time.Now().Before(deadline)) {
 			line, err, recorded = sampled, sampleErr, true
 		}
 		close(done)
