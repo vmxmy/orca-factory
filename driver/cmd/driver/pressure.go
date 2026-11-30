@@ -106,7 +106,8 @@ func preparePressure(ctx context.Context, root, state string, now time.Time) (pr
 }
 
 // commitPressure appends the line unless ctx has expired; a failed write is
-// cut back to the size before it. Closing the file releases its lock.
+// cut back to the size before it. Closing the file releases its lock. A write
+// that outlasts ctx keeps its complete line but still reports the expiry.
 func commitPressure(ctx context.Context, day pressureDay) error {
 	err := ctx.Err()
 	if err == nil {
@@ -114,7 +115,7 @@ func commitPressure(ctx context.Context, day pressureDay) error {
 			err = errors.Join(err, day.file.Truncate(day.size))
 		}
 	}
-	return errors.Join(err, day.file.Close())
+	return errors.Join(err, day.file.Close(), ctx.Err())
 }
 
 func pressureLine(ctx context.Context, root string, now time.Time) ([]byte, error) {
