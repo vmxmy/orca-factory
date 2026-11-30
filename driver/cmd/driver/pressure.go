@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +18,12 @@ const (
 	pressureMinCgroupBytes = 256 << 20
 	pressureMaxDepth       = 7
 	pressureKeepDays       = 8
+)
+
+var (
+	hostPSIFields         = map[string][]string{"some": {"avg10", "avg60"}, "full": {"avg10", "avg60"}}
+	cgroupMemoryPSIFields = map[string][]string{"some": {"avg10", "avg60"}, "full": {"avg10"}}
+	cgroupIOPSIFields     = map[string][]string{"some": {"avg10", "avg60"}}
 )
 
 func init() { Register("pressure", pressure) }
@@ -88,7 +95,7 @@ func pressureHost(root string) map[string]any {
 		path := root + "/proc/pressure/" + kind
 		raw, err := os.ReadFile(path)
 		if err == nil {
-			host[kind], err = parsePSI(string(raw), kind != "cpu")
+			host[kind], err = parsePSI(string(raw), hostPSIFields, kind != "cpu")
 		}
 		if err != nil {
 			delete(host, kind)
@@ -153,17 +160,8 @@ func readCgroupPool(dir string) (map[string]any, bool) {
 		}
 		return parseUint(raw)
 	}) && optional("memory.swap.current", parseUint) && optional("memory.events", parseMemoryEvents) &&
-		optional("memory.pressure", func(raw string) (any, error) {
-			values, err := parsePSI(raw, true)
-			if full := values["full"]; full != nil {
-				delete(full, "avg60")
-			}
-			return values, err
-		}) && optional("io.pressure", func(raw string) (any, error) {
-		values, err := parsePSI(raw, false)
-		delete(values, "full")
-		return values, err
-	})
+		optional("memory.pressure", func(raw string) (any, error) { return parsePSI(raw, cgroupMemoryPSIFields, true) }) &&
+		optional("io.pressure", func(raw string) (any, error) { return parsePSI(raw, cgroupIOPSIFields, false) })
 	return pool, ok
 }
 
@@ -187,19 +185,23 @@ func parseMemoryEvents(raw string) (any, error) {
 	return events, nil
 }
 
-// parsePSI keeps avg10 and avg60 of each "some" and "full" line, requires
-// both on every line present, and requires a full line when requireFull.
-func parsePSI(raw string, requireFull bool) (map[string]map[string]float64, error) {
+// parsePSI validates exactly what a sample records: the averages want lists
+// for each line it names. Other lines and fields are ignored.
+func parsePSI(raw string, want map[string][]string, requireFull bool) (map[string]map[string]float64, error) {
 	values := map[string]map[string]float64{}
 	for _, line := range strings.Split(raw, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) == 0 || (fields[0] != "some" && fields[0] != "full") {
+		if len(fields) == 0 {
+			continue
+		}
+		names, wanted := want[fields[0]]
+		if !wanted {
 			continue
 		}
 		avgs := map[string]float64{}
 		for _, field := range fields[1:] {
 			key, value, _ := strings.Cut(field, "=")
-			if key != "avg10" && key != "avg60" {
+			if !slices.Contains(names, key) {
 				continue
 			}
 			avg, err := strconv.ParseFloat(value, 64)
@@ -208,7 +210,7 @@ func parsePSI(raw string, requireFull bool) (map[string]map[string]float64, erro
 			}
 			avgs[key] = avg
 		}
-		for _, key := range []string{"avg10", "avg60"} {
+		for _, key := range names {
 			if _, ok := avgs[key]; !ok {
 				return nil, fmt.Errorf("%s line lacks %s", fields[0], key)
 			}

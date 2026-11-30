@@ -35,12 +35,12 @@ func TestPressureSampleRecordsPools(t *testing.T) {
 	}
 	writeTestFile(t, filepath.Join(cgroups, "small.slice/memory.current"), "104857600\n")
 	copyRecorded(t, "cgroup-memory/orca-memory.current.txt", filepath.Join(cgroups, "nan.slice/memory.current"))
-	writeTestFile(t, filepath.Join(cgroups, "nan.slice/memory.pressure"), "some avg10=NaN avg60=0.00 avg300=0.00 total=0\n")
+	writeTestFile(t, filepath.Join(cgroups, "nan.slice/memory.pressure"), "some avg10=NaN avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")
 	copyRecorded(t, "cgroup-memory/orca-memory.current.txt", filepath.Join(cgroups, "a/b/c/d/e/f/g/h/memory.current"))
 	copyRecorded(t, "cgroup-memory/orca-memory.current.txt", filepath.Join(cgroups, "events.slice/memory.current"))
 	writeTestFile(t, filepath.Join(cgroups, "events.slice/memory.events"), "low 0\n")
 	copyRecorded(t, "cgroup-memory/orca-memory.current.txt", filepath.Join(cgroups, "psi.slice/memory.current"))
-	writeTestFile(t, filepath.Join(cgroups, "psi.slice/memory.pressure"), "some avg10=0.00\n")
+	writeTestFile(t, filepath.Join(cgroups, "psi.slice/memory.pressure"), "some avg10=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")
 
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.Local)
 	dir := filepath.Join(state, "pressure")
@@ -95,10 +95,10 @@ func TestPressureSampleRecordsPools(t *testing.T) {
 	if string(pool) != wantPool {
 		t.Fatalf("pool:\ngot  %s\nwant %s", pool, wantPool)
 	}
-	if _, err := parsePSI("some avg10=1.00 avg60=1.00\n", true); err == nil {
+	if _, err := parsePSI("some avg10=1.00 avg60=1.00\n", hostPSIFields, true); err == nil {
 		t.Fatal("parsePSI accepted io/memory PSI without a full line")
 	}
-	if _, err := parsePSI("some avg10=1.00\n", false); err == nil {
+	if _, err := parsePSI("some avg10=1.00\n", hostPSIFields, false); err == nil {
 		t.Fatal("parsePSI accepted a some line without avg60")
 	}
 	if _, err := os.Stat(old); !errors.Is(err, os.ErrNotExist) {
@@ -124,6 +124,25 @@ func TestPressureSampleRecordsPools(t *testing.T) {
 		}
 		if _, err := os.Stat(old); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("9-day-old file kept after append failure: %v", err)
+		}
+	})
+
+	t.Run("pool keeps only collected PSI fields", func(t *testing.T) {
+		dir := t.TempDir()
+		writeTestFile(t, filepath.Join(dir, "memory.current"), "2147483648\n")
+		writeTestFile(t, filepath.Join(dir, "memory.pressure"), "some avg10=1.00 avg60=2.00 avg300=0.00 total=0\nfull avg10=3.00 total=0\n")
+		writeTestFile(t, filepath.Join(dir, "io.pressure"), "some avg10=0.10 avg60=0.20 avg300=0.00 total=0\nfull avg10=0.10 total=0\n")
+		pool, ok := readCgroupPool(dir)
+		if !ok {
+			t.Fatal("readCgroupPool skipped a cgroup whose collected PSI fields are all present")
+		}
+		for file, want := range map[string]string{
+			"memory.pressure": `{"full":{"avg10":3},"some":{"avg10":1,"avg60":2}}`,
+			"io.pressure":     `{"some":{"avg10":0.1,"avg60":0.2}}`,
+		} {
+			if got, _ := json.Marshal(pool[file]); string(got) != want {
+				t.Fatalf("%s: got %s, want %s", file, got, want)
+			}
 		}
 	})
 }
