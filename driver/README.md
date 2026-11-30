@@ -252,7 +252,9 @@ orca-factory-driver release OF-461 --pr 123 --sha <完整合并提交SHA>
 - `host`：`MemAvailable`、`SwapFree`（字节）；`cpu`、`io`、`memory` 是 `/proc/pressure/*` 的 `some` 与 `full` 行各自的 `avg10`、`avg60`。某个文件读不出时，该行照写，`host.error` 记原因。
 - `cgroups`：从 `/sys/fs/cgroup` 向下最多 7 层，`memory.current` ≥ 256 MiB 的每个 cgroup 一项：`path`、`memory.current`、`memory.max`（无上限为 `null`）、`memory.swap.current`、`memory.events` 的 `high`/`max`/`oom`/`oom_kill`、`memory.pressure` 的 `some.avg10`/`some.avg60`/`full.avg10`、`io.pressure` 的 `some.avg10`/`some.avg60`。文件不存在时省略该字段；某个 cgroup 读失败时只跳过这一项。
 
-每次运行删掉 `pressure/` 下日期早于今天 8 天的 `.jsonl` 文件，不碰其他文件。`pressure/` 是符号链接或不是目录时，以非 0 退出，不写也不删。单次运行限时 20 秒，超时以非 0 退出，不写半行；到期时只等已开始的那一次写入，卡在内核里的写入仍会阻止进程退出。阈值、层数、保留天数与频率不可配置。只采样，不告警。
+每次运行删掉 `pressure/` 下日期早于今天 8 天的 `.jsonl` 文件。其余文件不删；名字不是 `<日期>.jsonl` 的文件不读也不写。`pressure/` 是符号链接或不是目录时，命令以非 0 退出，不写也不删。目录打开后，追加、截断与删除都经同一个目录句柄；运行中途把该路径换成符号链接，也改不到别的目录。
+
+单次运行限时 20 秒。到期时命令立即以非 0 退出，不等进行中的读写，也不再开始新的写入。进程在一次写入中途退出时（到期、SIGKILL 或 OOM），文件末尾可能留下不完整的一行。下一次运行先持文件锁，截掉当天文件最后一个换行之后的字节，再追加；对更早日期的文件，它在轮转时做同样的截断。所以残行不会夹在两行数据之间，最多留到下一次运行。阈值、层数、保留天数与频率不可配置。只采样，不告警。
 
 找某个时间段内内存压力最大的 cgroup：
 

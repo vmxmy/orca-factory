@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,7 +12,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 )
@@ -47,53 +47,34 @@ func pressure(args []string) int {
 
 // pressureSample reads host and cgroup memory under root ("" in production),
 // appends one JSON line to <state>/pressure/<date>.jsonl and prunes old days.
-// All of it runs in a goroutine, so the deadline also bounds locking and
-// pruning. On expiry this waits only for a Write already in progress; a write
-// stuck in the kernel still blocks process exit, which no in-process timeout
-// can change.
+// It returns when that work ends or ctx expires, whichever comes first, and
+// never waits for file I/O after expiry. Exiting then can cut a write short;
+// the next run cuts that torn tail (cutTornTail).
 func pressureSample(ctx context.Context, root, state string, now time.Time) error {
-	var commit sync.Mutex
-	aborted := false
 	done := make(chan error, 1)
-	go func() { done <- pressureRun(ctx, root, state, now, &commit, &aborted) }()
+	go func() { done <- pressureRun(ctx, root, state, now) }()
 	select {
 	case err := <-done:
-		if err != nil {
-			return err
-		}
-		return ctx.Err()
+		return err
 	case <-ctx.Done():
-		commit.Lock()
-		aborted = true
-		commit.Unlock()
 		return ctx.Err()
 	}
 }
 
-func pressureRun(ctx context.Context, root, state string, now time.Time, commit *sync.Mutex, aborted *bool) error {
+func pressureRun(ctx context.Context, root, state string, now time.Time) error {
 	line, err := pressureLine(ctx, root, now)
 	if err != nil {
 		return err
 	}
-	dir := filepath.Join(state, "pressure")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	info, err := os.Lstat(dir)
+	dir, err := openPressureDir(state)
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() {
-		return fmt.Errorf("%s is not a real directory", dir)
+	err = appendPressure(ctx, dir, now.Format(time.DateOnly)+".jsonl", line)
+	if err == nil {
+		err = prunePressure(ctx, dir, now)
 	}
-	file, err := os.OpenFile(filepath.Join(dir, now.Format(time.DateOnly)+".jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return err
-	}
-	if err := errors.Join(appendPressure(ctx, file, line, commit, aborted), file.Close()); err != nil {
-		return err
-	}
-	return prunePressure(ctx, dir, now)
+	return errors.Join(err, dir.Close())
 }
 
 func pressureLine(ctx context.Context, root string, now time.Time) ([]byte, error) {
@@ -108,26 +89,96 @@ func pressureLine(ctx context.Context, root string, now time.Time) ([]byte, erro
 	return append(line, '\n'), nil
 }
 
-// appendPressure holds an exclusive flock from Stat to rollback, so a failed
-// Write truncates only this run's bytes even when runs overlap. commit covers
-// just Write and rollback; after pressureSample sets aborted, or once the
-// deadline has passed, nothing is written.
-func appendPressure(ctx context.Context, file *os.File, line []byte, commit *sync.Mutex, aborted *bool) error {
-	fd := int(file.Fd())
-	if err := syscall.Flock(fd, syscall.LOCK_EX); err != nil {
+// openPressureDir opens <state>/pressure, creating it if missing, and refuses
+// a symlink there. Later steps resolve names inside the opened directory, so
+// replacing the path afterwards cannot redirect an append or a removal.
+func openPressureDir(state string) (*os.Root, error) {
+	path := filepath.Join(state, "pressure")
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		return nil, err
+	}
+	link, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !link.IsDir() {
+		return nil, fmt.Errorf("%s is not a real directory", path)
+	}
+	dir, err := os.OpenRoot(path)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := dir.Stat(".")
+	if err == nil && !os.SameFile(link, opened) {
+		err = fmt.Errorf("%s was replaced while opening", path)
+	}
+	if err != nil {
+		return nil, errors.Join(err, dir.Close())
+	}
+	return dir, nil
+}
+
+// appendPressure appends line to the day file name; a failed write is cut
+// back to the size before it.
+func appendPressure(ctx context.Context, dir *os.Root, name string, line []byte) error {
+	file, size, err := lockDayFile(dir, name, os.O_CREATE)
+	if err != nil {
 		return err
 	}
-	info, err := file.Stat()
-	if err == nil {
-		commit.Lock()
-		if *aborted || ctx.Err() != nil {
-			err = ctx.Err()
-		} else if _, err = file.Write(line); err != nil {
-			err = errors.Join(err, file.Truncate(info.Size()))
+	if err = ctx.Err(); err == nil {
+		if _, err = file.Write(line); err != nil {
+			err = errors.Join(err, file.Truncate(size))
 		}
-		commit.Unlock()
 	}
-	return errors.Join(err, syscall.Flock(fd, syscall.LOCK_UN))
+	return errors.Join(err, file.Close())
+}
+
+// lockDayFile opens the regular file name in dir under an exclusive flock
+// that lasts until the file is closed, cuts its torn tail and returns the
+// size after the cut.
+func lockDayFile(dir *os.Root, name string, flag int) (*os.File, int64, error) {
+	file, err := dir.OpenFile(name, flag|os.O_RDWR|os.O_APPEND, 0o644)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX); err != nil {
+		return nil, 0, errors.Join(err, file.Close())
+	}
+	size, err := cutTornTail(dir, name, file)
+	if err != nil {
+		return nil, 0, errors.Join(err, file.Close())
+	}
+	return file, size, nil
+}
+
+// cutTornTail checks that file is still the regular file name in dir, then
+// cuts the bytes after its last newline: a torn line from a run killed inside
+// write(2) by the deadline, SIGKILL or the OOM killer.
+func cutTornTail(dir *os.Root, name string, file *os.File) (int64, error) {
+	info, err := file.Stat()
+	if err != nil {
+		return 0, err
+	}
+	if link, err := dir.Lstat(name); err != nil || !link.Mode().IsRegular() || !os.SameFile(info, link) {
+		return 0, errors.Join(fmt.Errorf("%s is not a regular file in %s", name, dir.Name()), err)
+	}
+	size := info.Size()
+	if size == 0 {
+		return 0, nil
+	}
+	last := make([]byte, 1)
+	if _, err := file.ReadAt(last, size-1); err != nil {
+		return 0, err
+	}
+	if last[0] == '\n' {
+		return size, nil
+	}
+	data := make([]byte, size)
+	if _, err := file.ReadAt(data, 0); err != nil {
+		return 0, err
+	}
+	size = int64(bytes.LastIndexByte(data, '\n') + 1)
+	return size, file.Truncate(size)
 }
 
 func pressureHost(root string) map[string]any {
@@ -296,27 +347,38 @@ func readUintFile(path string) (uint64, error) {
 }
 
 // prunePressure removes <date>.jsonl files dated more than pressureKeepDays
-// before now; other files are left alone.
-func prunePressure(ctx context.Context, dir string, now time.Time) error {
-	entries, err := os.ReadDir(dir)
+// before now. The other earlier day files get their torn tail cut, since no
+// later run appends to them; files with other names are left alone.
+func prunePressure(ctx context.Context, dir *os.Root, now time.Time) error {
+	listing, err := dir.Open(".")
 	if err != nil {
 		return err
 	}
-	today, _ := time.ParseInLocation(time.DateOnly, now.Format(time.DateOnly), now.Location())
-	cutoff := today.AddDate(0, 0, -pressureKeepDays)
+	entries, err := listing.ReadDir(-1)
+	if err := errors.Join(err, listing.Close()); err != nil {
+		return err
+	}
+	today := now.Format(time.DateOnly)
+	midnight, _ := time.ParseInLocation(time.DateOnly, today, now.Location())
+	cutoff := midnight.AddDate(0, 0, -pressureKeepDays)
 	for _, entry := range entries {
-		name, ok := strings.CutSuffix(entry.Name(), ".jsonl")
-		if !ok || !entry.Type().IsRegular() {
-			continue
-		}
-		day, err := time.ParseInLocation(time.DateOnly, name, now.Location())
-		if err != nil || !day.Before(cutoff) {
+		date, ok := strings.CutSuffix(entry.Name(), ".jsonl")
+		day, err := time.ParseInLocation(time.DateOnly, date, now.Location())
+		if !ok || err != nil || date == today || !entry.Type().IsRegular() {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil {
+		if day.Before(cutoff) {
+			err = dir.Remove(entry.Name())
+		} else {
+			var file *os.File
+			if file, _, err = lockDayFile(dir, entry.Name(), 0); err == nil {
+				err = file.Close()
+			}
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}

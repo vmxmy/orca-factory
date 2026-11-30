@@ -4,5 +4,5 @@ Recorded on 2026-11-20 from this worker on the Linux host. `proc-self-cgroup.txt
 
 `pressured-*` were recorded on 2026-11-20 from a transient `systemd-run --user` service (`MemoryHigh=64M`, `MemoryMax=256M`, `MemorySwapMax=0`) whose Python process held 160 MiB of anonymous memory beside a CPU loop. Memory.high throttling stalled it, so the six PSI averages are nonzero and distinct. The host was otherwise idle and swap was full, so the slices above record zero pressure.
 
-`orca-memory.events.txt` and `orca-io.pressure.txt` were recorded on 2026-11-30 with `cat` of `memory.events` and `io.pressure` under the same `orca.slice` directory.
+`orca-memory.events.txt`, `orca-io.pressure.txt` and `orca-memory.swap.current.txt` were recorded on 2026-11-30 with `cat` of `memory.events`, `io.pressure` and `memory.swap.current` under the same `orca.slice` directory.
 They feed `TestPressureSampleRecordsPools` (OF-717).
