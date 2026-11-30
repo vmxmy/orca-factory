@@ -6,6 +6,7 @@ import tempfile
 import json
 import subprocess
 import os
+import re
 import time
 from types import SimpleNamespace
 
@@ -207,6 +208,62 @@ class SupervisorTests(unittest.TestCase):
     def test_log_redaction(self):
         msg=m.redact("jit-value ghp_example123 Bearer hidden", "jit-value")
         self.assertNotIn("jit-value",msg);self.assertNotIn("ghp_example123",msg);self.assertNotIn("hidden",msg)
+    def run_main_with_proc(self, root, io_values, available_kb, stop_on=None):
+        recorded=Path(__file__).parents[2]/"driver"/"testdata"/"recorded"
+        pressure=root/"proc"/"pressure"/"io"
+        def write(io):
+            pressure.write_text(re.sub(r"(?m)^(some .*avg60=)[0-9.]+",r"\g<1>"+io,(recorded/"proc-pressure-io.txt").read_text()))
+        if io_values is not None:
+            pressure.parent.mkdir(parents=True)
+            write(io_values[0])
+            (root/"proc"/"meminfo").write_text(re.sub(r"(?m)^(MemAvailable:\s+)\d+",r"\g<1>"+str(available_kb),(recorded/"proc-meminfo.txt").read_text()))
+        image=root/"image-id.txt"
+        image.write_text("sha256:"+"a"*64+"\n")
+        remaining=list(io_values[1:]) if io_values else []
+        def tick(seconds):
+            self.assertEqual(seconds,30)
+            one_cycle.assert_not_called()
+            if remaining:write(remaining.pop(0))
+            else:m.STOP.set()
+        argv=["supervisor.py","--image-file",str(image),"--state-dir",str(root/"state"),"--slot","2","--max-cycles","1"]
+        try:
+            with patch.object(m,"PROC",root/"proc"), patch("sys.argv",argv), patch.object(m.signal,"signal"), \
+                 patch.object(m,"recover"), patch.object(m,"one_cycle") as one_cycle, \
+                 patch.object(m,"event",side_effect=lambda kind, **_: m.STOP.set() if kind == stop_on else None) as event, \
+                 patch.object(m.STOP,"wait",side_effect=tick) as stop_wait:
+                m.main()
+        finally:m.STOP.clear()
+        self.assertEqual(remaining,[])
+        return one_cycle, [call.args[0] for call in event.call_args_list], event, stop_wait.call_count
+    def test_admission_holds_registration_under_pressure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            one_cycle,kinds,event,waits=self.run_main_with_proc(Path(directory),["30","10","3"],12*1024*1024)
+            self.assertEqual(waits,2)
+            one_cycle.assert_called_once()
+            self.assertEqual(kinds,["admission_held","admission_released","supervisor_stopped"])
+            self.assertEqual(event.call_args_list[0].kwargs,{"slot":2,"io_some_avg60":30.0,"available":12*1024**3})
+        with tempfile.TemporaryDirectory() as directory:
+            one_cycle,kinds,_,_=self.run_main_with_proc(Path(directory),["1.14"],8*1024*1024)
+            one_cycle.assert_not_called()
+            self.assertEqual(kinds,["admission_held","supervisor_stopped"])
+    def test_admission_unreadable_does_not_block_registration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            one_cycle,kinds,_,waits=self.run_main_with_proc(Path(directory),None,0)
+            self.assertEqual(waits,0)
+            one_cycle.assert_called_once()
+            self.assertEqual(kinds,["admission_unreadable","supervisor_stopped"])
+    def test_admission_malformed_io_does_not_block_registration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            one_cycle,kinds,_,waits=self.run_main_with_proc(Path(directory),["30bad"],12*1024*1024)
+            self.assertEqual(waits,0)
+            one_cycle.assert_called_once()
+            self.assertEqual(kinds,["admission_unreadable","supervisor_stopped"])
+    def test_admission_stop_during_release_skips_registration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            one_cycle,kinds,_,waits=self.run_main_with_proc(Path(directory),["30","3"],12*1024*1024,stop_on="admission_released")
+            self.assertEqual(waits,1)
+            one_cycle.assert_not_called()
+            self.assertEqual(kinds,["admission_held","admission_released","supervisor_stopped"])
     def test_not_owned_is_never_removed(self):
         self.assertFalse(m.owned_container({"Config":{"Labels":{"orca.local-runner.owner":"other"}}},"ours"))
         self.assertTrue(m.owned_container({"Config":{"Labels":{"orca.local-runner.owner":"ours"}}},"ours"))

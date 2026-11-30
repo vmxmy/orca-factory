@@ -21,6 +21,11 @@ GH = "/usr/bin/gh"
 STOP = threading.Event()
 SLOTS = (1, 2, 3, 4)
 INTENT_ABANDON_SECONDS = 600
+PROC = Path("/proc")
+ADMISSION_HOLD_IO = 20
+ADMISSION_RELEASE_IO = 5
+ADMISSION_MIN_AVAILABLE = 10 * 1024 ** 3
+ADMISSION_RECHECK_SECONDS = 30
 
 
 def validate_workers(n):
@@ -201,6 +206,35 @@ def recover(path, owner):
     save(path, lease)
 
 
+def host_pressure():
+    io = re.search(r"^some\b.*\bavg60=(\d+(?:\.\d+)?)(?=\s|$)", (PROC / "pressure" / "io").read_text(), re.M)
+    memory = re.search(r"^MemAvailable:\s+(\d+) kB$", (PROC / "meminfo").read_text(), re.M)
+    if not io or not memory:
+        raise ValueError("unrecognized proc format")
+    return float(io.group(1)), int(memory.group(1)) * 1024
+
+
+def admit(slot):
+    # Admission only gates new registrations; live containers and recovery are untouched.
+    held = False
+    while not STOP.is_set():
+        try:
+            io, available = host_pressure()
+        except (OSError, ValueError) as error:
+            event("admission_unreadable", slot=slot, error=type(error).__name__)
+            return True
+        limit = ADMISSION_RELEASE_IO if held else ADMISSION_HOLD_IO
+        if io < limit and available >= ADMISSION_MIN_AVAILABLE:
+            if held:
+                event("admission_released", slot=slot, io_some_avg60=io, available=available)
+            return True
+        if not held:
+            event("admission_held", slot=slot, io_some_avg60=io, available=available)
+            held = True
+        STOP.wait(ADMISSION_RECHECK_SECONDS)
+    return False
+
+
 def one_cycle(args, owner, path, image):
     name = f"orca-go-{owner}-{args.slot}-{uuid.uuid4().hex[:8]}"
     lease = {"name": name, "active": True, "image": image, "phase": "registering"}
@@ -280,8 +314,9 @@ def main():
     try:
         recover(path, owner)
         while not STOP.is_set() and (args.max_cycles == 0 or count < args.max_cycles):
-            one_cycle(args, owner, path, image)
-            count += 1
+            if admit(args.slot) and not STOP.is_set():
+                one_cycle(args, owner, path, image)
+                count += 1
     except Exception:
         if path.exists() and json.loads(path.read_text()).get("active"):
             event("lease_retained", slot=args.slot, reason="operation failed; next start recovers", path=str(path))
