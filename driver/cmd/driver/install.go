@@ -84,7 +84,7 @@ func installWith(args []string, out io.Writer, runner installRunner) error {
 				return err
 			}
 		}
-		_, err := fmt.Fprintf(out, "Copy existing driver proxy.conf if gateway proxy.conf is absent\nLink %s.d to %s.d\nRun systemctl --user daemon-reload\nRun systemctl --user enable %s\n", watchUnit, unit, watchTimerName)
+		_, err := fmt.Fprintf(out, "Copy existing driver proxy.conf if gateway proxy.conf is absent\nLink %s.d to %s.d\nRun systemctl --user daemon-reload\nRun systemctl --user enable %s %s\n", watchUnit, unit, watchTimerName, pressureTimerName)
 		return err
 	}
 	for _, file := range files {
@@ -98,7 +98,7 @@ func installWith(args []string, out io.Writer, runner installRunner) error {
 	if err := linkWatchDropIns(unit+".d", watchUnit+".d"); err != nil {
 		return err
 	}
-	for _, args := range [][]string{{"--user", "daemon-reload"}, {"--user", "enable", watchTimerName}} {
+	for _, args := range [][]string{{"--user", "daemon-reload"}, {"--user", "enable", watchTimerName, pressureTimerName}} {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		_, err := runner.Run(ctx, runx.Spec{Path: "systemctl", Args: args, Timeout: 30 * time.Second})
 		cancel()
@@ -109,7 +109,10 @@ func installWith(args []string, out io.Writer, runner installRunner) error {
 	return nil
 }
 
-const watchTimerName = "orca-factory-driver-watch.timer"
+const (
+	watchTimerName    = "orca-factory-driver-watch.timer"
+	pressureTimerName = "orca-factory-pressure.timer"
+)
 
 type installFile struct {
 	path   string

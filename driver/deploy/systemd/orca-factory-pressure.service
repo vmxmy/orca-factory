@@ -1,0 +1,6 @@
+[Unit]
+Description=Orca Factory host and cgroup pressure sample
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/orca-factory-driver pressure
