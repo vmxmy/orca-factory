@@ -35,15 +35,7 @@ func pressure(args []string) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), pressureDeadline)
 	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- pressureSample(ctx, "", state, time.Now()) }()
-	var err error
-	select {
-	case err = <-done:
-	case <-ctx.Done():
-		err = ctx.Err()
-	}
-	if err != nil {
+	if err := pressureSample(ctx, "", state, time.Now()); err != nil {
 		fmt.Fprintln(os.Stderr, "pressure:", err)
 		return 1
 	}
@@ -52,18 +44,46 @@ func pressure(args []string) int {
 
 // pressureSample reads host and cgroup memory under root ("" in production),
 // appends one JSON line to <state>/pressure/<date>.jsonl and prunes old days.
+// Reading runs in a goroutine so the deadline can interrupt a stuck read;
+// the append runs here, so returning never races a write in flight.
 func pressureSample(ctx context.Context, root, state string, now time.Time) error {
+	type sample struct {
+		line []byte
+		err  error
+	}
+	result := make(chan sample, 1)
+	go func() {
+		line, err := pressureLine(ctx, root, now)
+		result <- sample{line, err}
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case got := <-result:
+		if got.err != nil {
+			return got.err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return appendPressure(state, now, got.line)
+	}
+}
+
+func pressureLine(ctx context.Context, root string, now time.Time) ([]byte, error) {
 	cgroups, err := pressureCgroups(ctx, root+"/sys/fs/cgroup")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	line, err := json.Marshal(map[string]any{"time": now.Format(time.RFC3339), "host": pressureHost(root), "cgroups": cgroups})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
+	return append(line, '\n'), nil
+}
+
+// appendPressure truncates a partial write so the file never keeps half a line.
+func appendPressure(state string, now time.Time, line []byte) error {
 	dir := filepath.Join(state, "pressure")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -72,9 +92,12 @@ func pressureSample(ctx context.Context, root, state string, now time.Time) erro
 	if err != nil {
 		return err
 	}
-	if _, err := file.Write(append(line, '\n')); err != nil {
-		_ = file.Close() // Preserve the write error.
-		return err
+	info, err := file.Stat()
+	if err != nil {
+		return errors.Join(err, file.Close())
+	}
+	if _, err := file.Write(line); err != nil {
+		return errors.Join(err, file.Truncate(info.Size()), file.Close())
 	}
 	if err := file.Close(); err != nil {
 		return err
