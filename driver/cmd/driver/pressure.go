@@ -56,15 +56,12 @@ func pressureSample(root, state string, now time.Time) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	file, err := os.OpenFile(filepath.Join(dir, now.Format(time.DateOnly)+".jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return err
+	file, appendErr := os.OpenFile(filepath.Join(dir, now.Format(time.DateOnly)+".jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if appendErr == nil {
+		_, writeErr := file.Write(append(line, '\n'))
+		appendErr = errors.Join(writeErr, file.Close())
 	}
-	_, err = file.Write(append(line, '\n'))
-	if err = errors.Join(err, file.Close()); err != nil {
-		return err
-	}
-	return prunePressure(dir, now)
+	return errors.Join(appendErr, prunePressure(dir, now))
 }
 
 func pressureHost(root string) map[string]any {
@@ -91,7 +88,7 @@ func pressureHost(root string) map[string]any {
 		path := root + "/proc/pressure/" + kind
 		raw, err := os.ReadFile(path)
 		if err == nil {
-			host[kind], err = parsePSI(string(raw))
+			host[kind], err = parsePSI(string(raw), kind != "cpu")
 		}
 		if err != nil {
 			delete(host, kind)
@@ -157,13 +154,13 @@ func readCgroupPool(dir string) (map[string]any, bool) {
 		return parseUint(raw)
 	}) && optional("memory.swap.current", parseUint) && optional("memory.events", parseMemoryEvents) &&
 		optional("memory.pressure", func(raw string) (any, error) {
-			values, err := parsePSI(raw)
+			values, err := parsePSI(raw, true)
 			if full := values["full"]; full != nil {
 				delete(full, "avg60")
 			}
 			return values, err
 		}) && optional("io.pressure", func(raw string) (any, error) {
-		values, err := parsePSI(raw)
+		values, err := parsePSI(raw, false)
 		delete(values, "full")
 		return values, err
 	})
@@ -182,11 +179,17 @@ func parseMemoryEvents(raw string) (any, error) {
 			events[key] = count
 		}
 	}
+	for _, key := range []string{"high", "max", "oom", "oom_kill"} {
+		if _, ok := events[key]; !ok {
+			return nil, fmt.Errorf("memory.events lacks %s", key)
+		}
+	}
 	return events, nil
 }
 
-// parsePSI keeps avg10 and avg60 of each "some" and "full" line present.
-func parsePSI(raw string) (map[string]map[string]float64, error) {
+// parsePSI keeps avg10 and avg60 of each "some" and "full" line, requires
+// both on every line present, and requires a full line when requireFull.
+func parsePSI(raw string, requireFull bool) (map[string]map[string]float64, error) {
 	values := map[string]map[string]float64{}
 	for _, line := range strings.Split(raw, "\n") {
 		fields := strings.Fields(line)
@@ -205,10 +208,18 @@ func parsePSI(raw string) (map[string]map[string]float64, error) {
 			}
 			avgs[key] = avg
 		}
+		for _, key := range []string{"avg10", "avg60"} {
+			if _, ok := avgs[key]; !ok {
+				return nil, fmt.Errorf("%s line lacks %s", fields[0], key)
+			}
+		}
 		values[fields[0]] = avgs
 	}
 	if values["some"] == nil {
 		return nil, errors.New("no some line")
+	}
+	if requireFull && values["full"] == nil {
+		return nil, errors.New("no full line")
 	}
 	return values, nil
 }

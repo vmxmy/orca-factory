@@ -249,17 +249,17 @@ orca-factory-driver release OF-461 --pr 123 --sha <完整合并提交SHA>
 `orca-factory-pressure.timer` 每分钟整点运行一次 `orca-factory-driver pressure`。每次运行向 `<状态根>/pressure/<YYYY-MM-DD>.jsonl`（本地日期）追加一行 JSON。状态根取 `AGENT_DRIVER_STATE_ROOT`，默认 `~/.local/state/orca-factory`。一行的字段：
 
 - `time`：RFC3339 时间。
-- `host`：`MemAvailable`、`SwapFree`（字节）；`cpu`、`io`、`memory` 是 `/proc/pressure/*` 的 `some` 与 `full` 行各自的 `avg10`、`avg60`。某个文件读不出时，该行照写，`host.error` 记原因。
-- `cgroups`：从 `/sys/fs/cgroup` 向下最多 7 层，`memory.current` ≥ 256 MiB 的每个 cgroup 一项：`path`、`memory.current`、`memory.max`（无上限为 `null`）、`memory.swap.current`、`memory.events` 的 `high`/`max`/`oom`/`oom_kill`、`memory.pressure` 的 `some.avg10`/`some.avg60`/`full.avg10`、`io.pressure` 的 `some.avg10`/`some.avg60`。文件不存在时省略该字段；某个 cgroup 读失败时只跳过这一项。
+- `host`：`MemAvailable`、`SwapFree`（字节）；`cpu`、`io`、`memory` 是 `/proc/pressure/*` 的 `some` 与 `full` 行各自的 `avg10`、`avg60`。某个文件读不出或缺少所需的行与字段时，该行照写，`host.error` 记原因。
+- `cgroups`：从 `/sys/fs/cgroup` 向下最多 7 层，`memory.current` ≥ 256 MiB 的每个 cgroup 一项：`path`、`memory.current`、`memory.max`（无上限为 `null`）、`memory.swap.current`、`memory.events` 的 `high`/`max`/`oom`/`oom_kill`、`memory.pressure` 的 `some.avg10`/`some.avg60`/`full.avg10`、`io.pressure` 的 `some.avg10`/`some.avg60`。文件不存在时省略该字段；某个 cgroup 读失败或缺少所需字段（四项计数、所需 PSI 行及其 avg10/avg60）时只跳过这一项。
 
 每次运行删掉 `pressure/` 下文件名为 `YYYY-MM-DD.jsonl`、日期早于今天 8 天的常规文件，其余文件不删也不改。`pressure/` 本身是符号链接时跳过清理，在 stderr 说明。
 
-命令没有进程内期限，运行上限只由 `orca-factory-pressure.service` 的 `TimeoutStartSec=50s` 决定。这一行在内存里组好后，以 `O_APPEND|O_CREATE|O_WRONLY` 打开当天文件，用一次写入追加整行（含换行）；写入失败以非 0 退出。普通文件的单次写入不会被信号拆成半截，所以进程被 systemd 杀掉时，这一分钟要么整行写入，要么没有记录。阈值 256 MiB、7 层、保留 8 天与每分钟频率不可配置。只采样，不告警。
+命令没有进程内期限，运行上限只由 `orca-factory-pressure.service` 的 `TimeoutStartSec=50s` 决定。这一行在内存里组好后，以 `O_APPEND|O_CREATE|O_WRONLY` 打开当天文件，用一次写入追加整行（含换行）；追加失败仍照常清理旧文件，然后以非 0 退出。不加锁、不先截断、不重试。Linux 的 write(2) 允许部分写入，所以进程在写入途中被杀掉时，文件末尾可能留下半行，下一分钟的记录会接在这半行之后。读取时跳过无法解析的行。阈值 256 MiB、7 层、保留 8 天与每分钟频率不可配置。只采样，不告警。
 
 找某个时间段内内存压力最大的 cgroup：
 
 ```sh
-jq -c 'select(.time >= "2026-11-30T14:00" and .time < "2026-11-30T15:00")
+jq -cR 'fromjson? | select(.time >= "2026-11-30T14:00" and .time < "2026-11-30T15:00")
   | .time as $t | .cgroups[]
   | {t: $t, path, some60: .["memory.pressure"].some.avg60, io60: .["io.pressure"].some.avg60}' \
   ~/.local/state/orca-factory/pressure/2026-11-30.jsonl \

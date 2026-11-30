@@ -37,6 +37,10 @@ func TestPressureSampleRecordsPools(t *testing.T) {
 	copyRecorded(t, "cgroup-memory/orca-memory.current.txt", filepath.Join(cgroups, "nan.slice/memory.current"))
 	writeTestFile(t, filepath.Join(cgroups, "nan.slice/memory.pressure"), "some avg10=NaN avg60=0.00 avg300=0.00 total=0\n")
 	copyRecorded(t, "cgroup-memory/orca-memory.current.txt", filepath.Join(cgroups, "a/b/c/d/e/f/g/h/memory.current"))
+	copyRecorded(t, "cgroup-memory/orca-memory.current.txt", filepath.Join(cgroups, "events.slice/memory.current"))
+	writeTestFile(t, filepath.Join(cgroups, "events.slice/memory.events"), "low 0\n")
+	copyRecorded(t, "cgroup-memory/orca-memory.current.txt", filepath.Join(cgroups, "psi.slice/memory.current"))
+	writeTestFile(t, filepath.Join(cgroups, "psi.slice/memory.pressure"), "some avg10=0.00\n")
 
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.Local)
 	dir := filepath.Join(state, "pressure")
@@ -55,17 +59,16 @@ func TestPressureSampleRecordsPools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lines := bytes.Split(bytes.TrimSuffix(raw, []byte("\n")), []byte("\n"))
-	if len(lines) != 1 {
-		t.Fatalf("want one line, got %q", raw)
+	if !bytes.HasSuffix(raw, []byte("\n")) || bytes.Count(raw, []byte("\n")) != 1 {
+		t.Fatalf("want exactly one newline-terminated line, got %q", raw)
 	}
 	var line struct {
 		Time    string           `json:"time"`
 		Host    map[string]any   `json:"host"`
 		Cgroups []map[string]any `json:"cgroups"`
 	}
-	if err := json.Unmarshal(lines[0], &line); err != nil {
-		t.Fatalf("line is not JSON: %v %s", err, lines[0])
+	if err := json.Unmarshal(bytes.TrimSuffix(raw, []byte("\n")), &line); err != nil {
+		t.Fatalf("line is not JSON: %v %s", err, raw)
 	}
 	if _, err := time.Parse(time.RFC3339, line.Time); err != nil {
 		t.Fatalf("time: %v", err)
@@ -92,6 +95,12 @@ func TestPressureSampleRecordsPools(t *testing.T) {
 	if string(pool) != wantPool {
 		t.Fatalf("pool:\ngot  %s\nwant %s", pool, wantPool)
 	}
+	if _, err := parsePSI("some avg10=1.00 avg60=1.00\n", true); err == nil {
+		t.Fatal("parsePSI accepted io/memory PSI without a full line")
+	}
+	if _, err := parsePSI("some avg10=1.00\n", false); err == nil {
+		t.Fatal("parsePSI accepted a some line without avg60")
+	}
 	if _, err := os.Stat(old); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("9-day-old file kept: %v", err)
 	}
@@ -100,4 +109,21 @@ func TestPressureSampleRecordsPools(t *testing.T) {
 			t.Fatalf("%s changed: %q %v", path, got, err)
 		}
 	}
+
+	t.Run("append failure still prunes", func(t *testing.T) {
+		root := t.TempDir()
+		state := t.TempDir()
+		dir := filepath.Join(state, "pressure")
+		old := filepath.Join(dir, now.AddDate(0, 0, -9).Format(time.DateOnly)+".jsonl")
+		writeTestFile(t, old, "{}\n")
+		if err := os.MkdirAll(filepath.Join(dir, "2026-11-30.jsonl"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := pressureSample(root, state, now); err == nil {
+			t.Fatal("pressureSample returned nil when the day file cannot be opened")
+		}
+		if _, err := os.Stat(old); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("9-day-old file kept after append failure: %v", err)
+		}
+	})
 }
