@@ -14,18 +14,22 @@ import (
 )
 
 const (
-	holdAvailable    = 6 << 30
-	releaseAvailable = 10 << 30
-	holdSomeAvg60    = 20
-	releaseSomeAvg60 = 5
+	holdAvailable      = 6 << 30
+	releaseAvailable   = 10 << 30
+	holdSomeAvg60      = 20
+	releaseSomeAvg60   = 5
+	holdIOSomeAvg60    = 20
+	releaseIOSomeAvg60 = 5
 )
 
-// Reading combines available bytes and PSI memory "some" avg60 percentage.
-// Source identifies the limiting host or cgroup path.
+// Reading combines available bytes and PSI memory "some" avg60 percentage
+// with the host PSI IO "some" avg60 percentage.
+// Source identifies the limiting host or cgroup path for memory.
 type Reading struct {
-	Source    string  `json:"source"`
-	Available uint64  `json:"available"`
-	SomeAvg60 float64 `json:"someAvg60"`
+	Source      string  `json:"source"`
+	Available   uint64  `json:"available"`
+	SomeAvg60   float64 `json:"someAvg60"`
+	IOSomeAvg60 float64 `json:"ioSomeAvg60"`
 }
 
 // Read combines host memory with finite cgroup ancestor budgets; production passes "".
@@ -40,15 +44,23 @@ func Read(root string) (Reading, error) {
 	if err != nil {
 		return Reading{}, fmt.Errorf("read /proc/pressure/memory: %w", err)
 	}
+	ioPressure, err := os.ReadFile(root + "/proc/pressure/io")
+	if err != nil {
+		return Reading{}, fmt.Errorf("read /proc/pressure/io: %w", err)
+	}
 	available, err := memAvailable(meminfo)
 	if err != nil {
 		return Reading{}, err
 	}
 	some, err := someAvg60(pressure)
 	if err != nil {
-		return Reading{}, err
+		return Reading{}, fmt.Errorf("/proc/pressure/memory: %w", err)
 	}
-	host := Reading{Available: available, SomeAvg60: some, Source: "host"}
+	ioSome, err := someAvg60(ioPressure)
+	if err != nil {
+		return Reading{}, fmt.Errorf("/proc/pressure/io: %w", err)
+	}
+	host := Reading{Available: available, SomeAvg60: some, IOSomeAvg60: ioSome, Source: "host"}
 	ancestors, err := readCgroupAncestors(root)
 	return effectiveReading(host, ancestors), err
 }
@@ -86,16 +98,16 @@ func someAvg60(data []byte) (float64, error) {
 			}
 		}
 	}
-	return 0, errors.New("/proc/pressure/memory has no some avg60")
+	return 0, errors.New("no some avg60")
 }
 
-// Decide holds when either reading crosses its hold line and, once held,
-// releases only after both readings are back on their release lines.
+// Decide holds when any reading crosses its hold line and, once held,
+// releases only after all readings are back on their release lines.
 func Decide(held bool, r Reading) bool {
 	if held {
-		return r.Available < releaseAvailable || r.SomeAvg60 >= releaseSomeAvg60
+		return r.Available < releaseAvailable || r.SomeAvg60 >= releaseSomeAvg60 || r.IOSomeAvg60 >= releaseIOSomeAvg60
 	}
-	return r.Available < holdAvailable || r.SomeAvg60 >= holdSomeAvg60
+	return r.Available < holdAvailable || r.SomeAvg60 >= holdSomeAvg60 || r.IOSomeAvg60 >= holdIOSomeAvg60
 }
 
 func readCgroupAncestors(root string) ([]Reading, error) {

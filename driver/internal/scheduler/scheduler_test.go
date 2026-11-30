@@ -1781,6 +1781,33 @@ func TestHostMemoryHoldNotifiesOnceAfterFifteenMinutes(t *testing.T) {
 		t.Fatalf("hold starts: %+v", b.notices)
 	}
 }
+func TestHostMemoryNotifiesImmediatelyOnSevereIOPressure(t *testing.T) {
+	for _, tc := range []struct {
+		io      float64
+		notices []int
+	}{
+		{60, []int{1, 1, 1}},
+		{30, []int{0, 0, 0}},
+	} {
+		b := &hostMemoryNotifyBackend{}
+		s := setup(&b.fakeBackend)
+		s.Backend = b
+		start := s.Now()
+		s.HostMemory = func() (hostmem.Reading, error) {
+			return hostmem.Reading{Source: "host", Available: 30 << 30, IOSomeAvg60: tc.io}, nil
+		}
+		for i, elapsed := range []time.Duration{0, time.Minute, 14*time.Minute + 59*time.Second} {
+			s.Now = func() time.Time { return start.Add(elapsed) }
+			if err := s.Tick(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if got := s.HostMemoryStatus(); !got.Paused || len(b.notices) != tc.notices[i] {
+				t.Fatalf("io %v at %v: paused=%v notices=%d, want paused and %d notices", tc.io, elapsed, got.Paused, len(b.notices), tc.notices[i])
+			}
+		}
+	}
+}
+
 func TestHostMemoryNotifyClockExcludesUnreadableRounds(t *testing.T) {
 	b := &hostMemoryNotifyBackend{}
 	s := setup(&b.fakeBackend)
@@ -1852,6 +1879,40 @@ func TestHostMemoryNotificationRetriesAfterFailure(t *testing.T) {
 		}
 		if got := len(b.notices); got != step.attempts {
 			t.Fatalf("at minute %d: notification attempts = %d, want %d", step.minute, got, step.attempts)
+		}
+	}
+}
+
+func TestHostMemorySevereIONotificationRetriesAfterFailure(t *testing.T) {
+	b := &hostMemoryNotifyBackend{}
+	s := setup(&b.fakeBackend)
+	s.Backend = b
+	start := s.Now()
+	var io float64
+	s.HostMemory = func() (hostmem.Reading, error) {
+		return hostmem.Reading{Source: "host", Available: 30 << 30, IOSomeAvg60: io}, nil
+	}
+	offline := errors.New("offline")
+	for _, step := range []struct {
+		minute   time.Duration
+		io       float64
+		err      error
+		attempts int
+	}{
+		{0, 60, offline, 1},
+		{1, 30, offline, 2},
+		{2, 30, nil, 3},
+		{3, 30, nil, 3},
+		{4, 60, nil, 3},
+	} {
+		s.Now = func() time.Time { return start.Add(step.minute * time.Minute) }
+		io = step.io
+		b.err = step.err
+		if err := s.Tick(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.HostMemoryStatus(); !got.Paused || len(b.notices) != step.attempts {
+			t.Fatalf("at minute %d: paused=%v notification attempts = %d, want paused and %d", step.minute, got.Paused, len(b.notices), step.attempts)
 		}
 	}
 }
