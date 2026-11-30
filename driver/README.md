@@ -226,7 +226,7 @@ drain 成功后 serve 不再认领或派工，已有执行器与处置 Agent 继
 | `deploy/systemd/orca-ci-proxy.socket.d/freebind.conf` | `orca-ci-proxy.socket` 的 drop-in |
 | `deploy/ops/deploy.sh`、`merge.sh` | `~/.local/share/orca-factory-ops/`，可执行 |
 
-每个文件按内容决定动作：不存在时 `create`；内容相同时 `unchanged`，不写入；内容不同时 `replace`，先把旧文件改名为 `<文件>.bak-<UTC 时间>` 再写入。二进制只做 `create`、`unchanged` 或 `replace`，不留备份，备份由 `deploy.sh` 负责。`install --dry-run` 逐个列出动作和路径，不写文件、不运行命令。写完后运行 `systemctl --user daemon-reload` 和 `systemctl --user enable orca-factory-driver-watch.timer`。连续运行两次，第二次不写任何文件。
+每个文件按内容决定动作：不存在时 `create`；内容相同时 `unchanged`，不写入；内容不同时 `replace`，先把旧文件改名为 `<文件>.bak-<UTC 时间>` 再写入。二进制只做 `create`、`unchanged` 或 `replace`，不留备份，备份由 `deploy.sh` 负责。`install --dry-run` 逐个列出动作和路径，不写文件、不运行命令。写完后运行 `systemctl --user daemon-reload` 和 `systemctl --user enable orca-factory-driver-watch.timer orca-factory-pressure.timer`。连续运行两次，第二次不写任何文件。
 
 `merge.sh <pr> <ticket> [worktree]` 等 PR 检查结束后 squash 合并，确认 `MERGED`，再把票标为 Done。只有 worktree 的 HEAD 等于 GitHub 返回的 PR head 或是它的祖先，且没有未提交改动时，才清理 worktree 与分支。未跟踪文件也会阻止清理，忽略文件除外。不满足条件或无法确认时保留 worktree 与分支，输出原因并继续后续步骤。置 Done 失败时脚本以非零状态退出。检出同样由 `ORCA_FACTORY_REPO` 指定。
 
@@ -243,6 +243,30 @@ orca-factory-driver release OF-461 --pr 123 --sha <完整合并提交SHA>
 `release` 先回读 GitHub，确认 PR 已合入该仓库的 main 且合并提交与 `--sha` 相符，并读取合并提交改动的文件；任一文件命中 `AGENT_LANE3_GLOBS` 时拒绝。之后运行安装的 `~/.local/share/orca-factory-ops/deploy.sh`，最后用安装后的二进制执行 `doctor --json`。它不替代 drain 与备份，这两步仍由部署脚本完成。脚本部署当前 origin/main，可能包含指定合并提交之后的变更；评论分别记录合并提交与 doctor 观察到的实际部署版本。
 
 部署失败、doctor 返回非零、报告含 `fail` 或 `unknown`、报告无法解析或缺少部署版本时，命令输出原因并以非零退出，不写评论、不置 Done。全部通过后写一条人工合并形态的 `merge-progress-v1` 评论，不带 `deployment` 对象。评论同时带 `阶段: 已合并` 与 `归属: 无`，与合并通道自己的合并回执一致，所以被发现阶段误收进合并通道、却没有冻结交接的人工合并票会退出合并通道，不再堵住整仓库的合并队列；默认不改票据状态，只有 `--done` 才在评论写入成功后置 Done。评论或状态写入失败也返回非零。该命令不合并 PR，不处理 lane 3；已有 deployment 回执的票使用 `resume-deployment` 对账。
+
+### 内存与压力采样（OF-718）
+
+`orca-factory-pressure.timer` 每分钟整点运行一次 `orca-factory-driver pressure`。每次运行向 `<状态根>/pressure/<YYYY-MM-DD>.jsonl`（本地日期）追加一行 JSON。状态根取 `AGENT_DRIVER_STATE_ROOT`，默认 `~/.local/state/orca-factory`。一行的字段：
+
+- `time`：RFC3339 时间。
+- `host`：`MemAvailable`、`SwapFree`（字节）；`cpu`、`io`、`memory` 是 `/proc/pressure/*` 的 `some` 与 `full` 行各自的 `avg10`、`avg60`。某个文件读不出时，该行照写，`host.error` 记原因。
+- `cgroups`：从 `/sys/fs/cgroup` 向下最多 7 层，`memory.current` ≥ 256 MiB 的每个 cgroup 一项：`path`、`memory.current`、`memory.max`（无上限为 `null`）、`memory.swap.current`、`memory.events` 的 `high`/`max`/`oom`/`oom_kill`、`memory.pressure` 的 `some.avg10`/`some.avg60`/`full.avg10`、`io.pressure` 的 `some.avg10`/`some.avg60`。文件不存在时省略该字段；某个 cgroup 读失败时只跳过这一项。
+
+每次运行删掉 `pressure/` 下文件名为 `YYYY-MM-DD.jsonl`、日期早于今天 8 天的常规文件，其余文件不删也不改。`pressure/` 本身是符号链接时跳过清理，在 stderr 说明。
+
+命令没有进程内期限，运行上限只由 `orca-factory-pressure.service` 的 `TimeoutStartSec=50s` 决定。这一行在内存里组好后，以 `O_APPEND|O_CREATE|O_WRONLY` 打开当天文件，用一次写入追加整行（含换行）；写入失败以非 0 退出。普通文件的单次写入不会被信号拆成半截，所以进程被 systemd 杀掉时，这一分钟要么整行写入，要么没有记录。阈值 256 MiB、7 层、保留 8 天与每分钟频率不可配置。只采样，不告警。
+
+找某个时间段内内存压力最大的 cgroup：
+
+```sh
+jq -c 'select(.time >= "2026-11-30T14:00" and .time < "2026-11-30T15:00")
+  | .time as $t | .cgroups[]
+  | {t: $t, path, some60: .["memory.pressure"].some.avg60, io60: .["io.pressure"].some.avg60}' \
+  ~/.local/state/orca-factory/pressure/2026-11-30.jsonl \
+  | jq -s 'map(select(.some60 != null)) | sort_by(-.some60) | .[:10]'
+```
+
+把第二个 `jq` 里的两处 `.some60` 都换成 `.io60`，即按 IO 压力排序。自部署的 `deploy.sh` 只替换二进制，不安装单元。本功能上线后，需手动运行一次 `orca-factory-driver install`，写入并启用这个定时器。
 
 ### 自部署（OF-152）
 

@@ -1,0 +1,8 @@
+[Unit]
+Description=Orca Factory host and cgroup pressure sample
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/orca-factory-driver pressure
+TimeoutStartSec=50s
+EnvironmentFile=-%h/.config/orca-factory/driver.env
