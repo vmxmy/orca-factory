@@ -40,6 +40,9 @@ Commands:
       [写入] 跑一次 doctor，同一检查项连续 2 次 fail 时向飞书告警一次，恢复 ok 后可再告警。
       只写本机 watch.json 与发告警，不修复、不建票。由 orca-factory-driver-watch.timer 每 30 分钟运行。
       --dry-run 只读：不发送、不写状态。
+  pressure
+      [写入] 采样一次主机与 ≥256 MiB 的 cgroup 的内存和压力，追加到 <状态根>/pressure/<日期>.jsonl，
+      删除 8 天前的采样文件。由 orca-factory-pressure.timer 每分钟运行。
   logs <票号> [--follow] [--since 时长] [--json]
       [只读] 查看单票的执行器与处置日志。
   usage <票号> --json [--reviewer-worktree <path>] [--run-worktree <path> ...]
