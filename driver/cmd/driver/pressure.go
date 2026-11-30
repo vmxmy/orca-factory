@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -59,29 +60,36 @@ func pressureSample(ctx context.Context, root, state string, now time.Time) erro
 }
 
 // samplePressure returns as soon as ctx expires, even when a read of /proc or
-// a cgroup file is stuck; the abandoned read finishes in the background.
+// a cgroup file is stuck; the abandoned read finishes in the background. A
+// sample counts as on time when it is recorded before ctx expires, however
+// late this goroutine resumes to collect it.
 func samplePressure(ctx context.Context, root string, now time.Time) ([]byte, error) {
-	type sampled struct {
-		line []byte
-		err  error
-	}
-	done := make(chan sampled, 1)
+	var (
+		mu       sync.Mutex
+		line     []byte
+		err      error
+		recorded bool
+	)
+	done := make(chan struct{})
 	go func() {
-		line, err := pressureLine(ctx, root, now)
-		done <- sampled{line, err}
+		sampled, sampleErr := pressureLine(ctx, root, now)
+		mu.Lock()
+		defer mu.Unlock()
+		if ctx.Err() == nil {
+			line, err, recorded = sampled, sampleErr, true
+		}
+		close(done)
 	}()
 	select {
-	case s := <-done:
-		if s.err == nil {
-			s.err = ctx.Err()
-		}
-		if s.err != nil {
-			return nil, s.err
-		}
-		return s.line, nil
+	case <-done:
 	case <-ctx.Done():
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !recorded {
 		return nil, ctx.Err()
 	}
+	return line, err
 }
 
 func appendPressure(state string, now time.Time, line []byte) error {
