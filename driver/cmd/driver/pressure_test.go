@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -29,17 +30,21 @@ func TestPressureSampleRecordsPools(t *testing.T) {
 		}
 	}
 	write(filepath.Join(root, "proc/meminfo"), recorded("proc-meminfo.txt"))
+	write(filepath.Join(root, "proc/pressure/cpu"), recorded("proc-pressure-io.txt"))
 	write(filepath.Join(root, "proc/pressure/memory"), recorded("proc-pressure-memory.txt"))
 	write(filepath.Join(root, "proc/pressure/io"), recorded("proc-pressure-io.txt"))
 	cgroups := filepath.Join(root, "sys/fs/cgroup")
 	big := filepath.Join(cgroups, "user.slice/orca.slice")
-	write(filepath.Join(big, "memory.current"), []byte("2147483648\n"))
+	write(filepath.Join(big, "memory.current"), recorded("cgroup-memory/orca-memory.current.txt"))
 	write(filepath.Join(big, "memory.max"), recorded("cgroup-memory/orca-memory.max.txt"))
+	write(filepath.Join(big, "memory.swap.current"), recorded("cgroup-memory/workloads-memory.current.txt"))
 	write(filepath.Join(big, "memory.pressure"), recorded("cgroup-memory/orca-memory.pressure.txt"))
 	write(filepath.Join(big, "memory.events"), recorded("cgroup-memory/orca-memory.events.txt"))
 	write(filepath.Join(big, "io.pressure"), recorded("cgroup-memory/orca-io.pressure.txt"))
 	write(filepath.Join(cgroups, "small.slice/memory.current"), []byte("104857600\n"))
-	write(filepath.Join(cgroups, "a/b/c/d/e/f/g/h/memory.current"), []byte("2147483648\n"))
+	write(filepath.Join(cgroups, "nan.slice/memory.current"), recorded("cgroup-memory/orca-memory.current.txt"))
+	write(filepath.Join(cgroups, "nan.slice/memory.pressure"), []byte("some avg10=NaN avg60=0.00 avg300=0.00 total=0\n"))
+	write(filepath.Join(cgroups, "a/b/c/d/e/f/g/h/memory.current"), recorded("cgroup-memory/orca-memory.current.txt"))
 
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.Local)
 	dir := filepath.Join(state, "pressure")
@@ -76,11 +81,15 @@ func TestPressureSampleRecordsPools(t *testing.T) {
 	if line.Host["MemAvailable"] != float64(33843404*1024) || line.Host["SwapFree"] != float64(616556*1024) {
 		t.Fatalf("host memory: %v", line.Host)
 	}
+	cpu, _ := line.Host["cpu"].(map[string]any)
+	if cpuSome, _ := cpu["some"].(map[string]any); cpuSome["avg60"] != 1.14 {
+		t.Fatalf("host cpu: %v", line.Host)
+	}
 	if len(line.Cgroups) != 1 || line.Cgroups[0]["path"] != "/user.slice/orca.slice" {
 		t.Fatalf("cgroups: %v", line.Cgroups)
 	}
 	pool := line.Cgroups[0]
-	if pool["memory.current"] != float64(2<<30) || pool["memory.max"] != float64(38654705664) {
+	if pool["memory.current"] != float64(10319032320) || pool["memory.max"] != float64(38654705664) || pool["memory.swap.current"] != float64(8672956416) {
 		t.Fatalf("pool memory: %v", pool)
 	}
 	events, ok := pool["memory.events"].(map[string]any)
@@ -98,5 +107,40 @@ func TestPressureSampleRecordsPools(t *testing.T) {
 		if _, err := os.Stat(path); err != nil {
 			t.Fatalf("%s removed: %v", path, err)
 		}
+	}
+}
+
+func TestPressureSampleExpiredWritesNothing(t *testing.T) {
+	state := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.Local)
+	if err := pressureSample(ctx, t.TempDir(), state, now); err == nil {
+		t.Fatal("expired sample returned nil")
+	}
+	if _, err := os.Stat(filepath.Join(state, "pressure", "2026-11-30.jsonl")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expired sample wrote the day file: %v", err)
+	}
+}
+
+func TestPressureSampleRefusesSymlinkedDir(t *testing.T) {
+	state := t.TempDir()
+	target := t.TempDir()
+	old := filepath.Join(target, "2026-11-01.jsonl")
+	if err := os.WriteFile(old, []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(state, "pressure")); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.Local)
+	if err := pressureSample(context.Background(), t.TempDir(), state, now); err == nil {
+		t.Fatal("symlinked pressure dir accepted")
+	}
+	if _, err := os.Stat(old); err != nil {
+		t.Fatalf("file in symlink target removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(target, "2026-11-30.jsonl")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("day file written into symlink target: %v", err)
 	}
 }

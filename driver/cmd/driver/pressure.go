@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 )
 
@@ -44,30 +47,53 @@ func pressure(args []string) int {
 
 // pressureSample reads host and cgroup memory under root ("" in production),
 // appends one JSON line to <state>/pressure/<date>.jsonl and prunes old days.
-// Reading runs in a goroutine so the deadline can interrupt a stuck read;
-// the append runs here, so returning never races a write in flight.
+// All of it runs in a goroutine, so the deadline also bounds locking and
+// pruning. On expiry this waits only for a Write already in progress; a write
+// stuck in the kernel still blocks process exit, which no in-process timeout
+// can change.
 func pressureSample(ctx context.Context, root, state string, now time.Time) error {
-	type sample struct {
-		line []byte
-		err  error
-	}
-	result := make(chan sample, 1)
-	go func() {
-		line, err := pressureLine(ctx, root, now)
-		result <- sample{line, err}
-	}()
+	var commit sync.Mutex
+	aborted := false
+	done := make(chan error, 1)
+	go func() { done <- pressureRun(ctx, root, state, now, &commit, &aborted) }()
 	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case got := <-result:
-		if got.err != nil {
-			return got.err
-		}
-		if err := ctx.Err(); err != nil {
+	case err := <-done:
+		if err != nil {
 			return err
 		}
-		return appendPressure(state, now, got.line)
+		return ctx.Err()
+	case <-ctx.Done():
+		commit.Lock()
+		aborted = true
+		commit.Unlock()
+		return ctx.Err()
 	}
+}
+
+func pressureRun(ctx context.Context, root, state string, now time.Time, commit *sync.Mutex, aborted *bool) error {
+	line, err := pressureLine(ctx, root, now)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(state, "pressure")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a real directory", dir)
+	}
+	file, err := os.OpenFile(filepath.Join(dir, now.Format(time.DateOnly)+".jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(appendPressure(ctx, file, line, commit, aborted), file.Close()); err != nil {
+		return err
+	}
+	return prunePressure(ctx, dir, now)
 }
 
 func pressureLine(ctx context.Context, root string, now time.Time) ([]byte, error) {
@@ -82,27 +108,26 @@ func pressureLine(ctx context.Context, root string, now time.Time) ([]byte, erro
 	return append(line, '\n'), nil
 }
 
-// appendPressure truncates a partial write so the file never keeps half a line.
-func appendPressure(state string, now time.Time, line []byte) error {
-	dir := filepath.Join(state, "pressure")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	file, err := os.OpenFile(filepath.Join(dir, now.Format(time.DateOnly)+".jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
+// appendPressure holds an exclusive flock from Stat to rollback, so a failed
+// Write truncates only this run's bytes even when runs overlap. commit covers
+// just Write and rollback; after pressureSample sets aborted, or once the
+// deadline has passed, nothing is written.
+func appendPressure(ctx context.Context, file *os.File, line []byte, commit *sync.Mutex, aborted *bool) error {
+	fd := int(file.Fd())
+	if err := syscall.Flock(fd, syscall.LOCK_EX); err != nil {
 		return err
 	}
 	info, err := file.Stat()
-	if err != nil {
-		return errors.Join(err, file.Close())
+	if err == nil {
+		commit.Lock()
+		if *aborted || ctx.Err() != nil {
+			err = ctx.Err()
+		} else if _, err = file.Write(line); err != nil {
+			err = errors.Join(err, file.Truncate(info.Size()))
+		}
+		commit.Unlock()
 	}
-	if _, err := file.Write(line); err != nil {
-		return errors.Join(err, file.Truncate(info.Size()), file.Close())
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	return prunePressure(dir, now)
+	return errors.Join(err, syscall.Flock(fd, syscall.LOCK_UN))
 }
 
 func pressureHost(root string) map[string]any {
@@ -153,7 +178,10 @@ func pressureCgroups(ctx context.Context, base string) ([]map[string]any, error)
 			return fs.SkipDir
 		}
 		if pool, ok := readCgroupPool(path); ok {
-			pool["path"] = "/" + strings.TrimPrefix(filepath.ToSlash(rel), ".")
+			pool["path"] = "/"
+			if rel != "." {
+				pool["path"] = "/" + filepath.ToSlash(rel)
+			}
 			cgroups = append(cgroups, pool)
 		}
 		return nil
@@ -245,6 +273,9 @@ func parsePSI(raw string) (map[string]map[string]float64, error) {
 				if err != nil {
 					return nil, fmt.Errorf("parse %s %s: %w", fields[0], key, err)
 				}
+				if math.IsNaN(avg) || math.IsInf(avg, 0) {
+					return nil, fmt.Errorf("parse %s %s: non-finite", fields[0], key)
+				}
 				avgs[key] = avg
 			}
 		}
@@ -266,7 +297,7 @@ func readUintFile(path string) (uint64, error) {
 
 // prunePressure removes <date>.jsonl files dated more than pressureKeepDays
 // before now; other files are left alone.
-func prunePressure(dir string, now time.Time) error {
+func prunePressure(ctx context.Context, dir string, now time.Time) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
@@ -281,6 +312,9 @@ func prunePressure(dir string, now time.Time) error {
 		day, err := time.ParseInLocation(time.DateOnly, name, now.Location())
 		if err != nil || !day.Before(cutoff) {
 			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil {
 			return err

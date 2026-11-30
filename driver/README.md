@@ -252,7 +252,7 @@ orca-factory-driver release OF-461 --pr 123 --sha <完整合并提交SHA>
 - `host`：`MemAvailable`、`SwapFree`（字节）；`cpu`、`io`、`memory` 是 `/proc/pressure/*` 的 `some` 与 `full` 行各自的 `avg10`、`avg60`。某个文件读不出时，该行照写，`host.error` 记原因。
 - `cgroups`：从 `/sys/fs/cgroup` 向下最多 7 层，`memory.current` ≥ 256 MiB 的每个 cgroup 一项：`path`、`memory.current`、`memory.max`（无上限为 `null`）、`memory.swap.current`、`memory.events` 的 `high`/`max`/`oom`/`oom_kill`、`memory.pressure` 的 `some.avg10`/`some.avg60`/`full.avg10`、`io.pressure` 的 `some.avg10`/`some.avg60`。文件不存在时省略该字段；某个 cgroup 读失败时只跳过这一项。
 
-每次运行删掉 `pressure/` 下日期早于今天 8 天的 `.jsonl` 文件，不碰其他文件。单次运行限时 20 秒，超时以非 0 退出，不写半行。阈值、层数、保留天数与频率不可配置。只采样，不告警。
+每次运行删掉 `pressure/` 下日期早于今天 8 天的 `.jsonl` 文件，不碰其他文件。`pressure/` 是符号链接或不是目录时，以非 0 退出，不写也不删。单次运行限时 20 秒，超时以非 0 退出，不写半行；到期时只等已开始的那一次写入，卡在内核里的写入仍会阻止进程退出。阈值、层数、保留天数与频率不可配置。只采样，不告警。
 
 找某个时间段内内存压力最大的 cgroup：
 
@@ -261,10 +261,10 @@ jq -c 'select(.time >= "2026-11-30T14:00" and .time < "2026-11-30T15:00")
   | .time as $t | .cgroups[]
   | {t: $t, path, some60: .["memory.pressure"].some.avg60, io60: .["io.pressure"].some.avg60}' \
   ~/.local/state/orca-factory/pressure/2026-11-30.jsonl \
-  | jq -s 'sort_by(-.some60) | .[:10]'
+  | jq -s 'map(select(.some60 != null)) | sort_by(-.some60) | .[:10]'
 ```
 
-把 `some60` 换成 `io60` 即按 IO 压力排序。自部署的 `deploy.sh` 只替换二进制，不安装单元。本功能上线后，需手动运行一次 `orca-factory-driver install`，写入并启用这个定时器。
+把第二个 `jq` 里的两处 `.some60` 都换成 `.io60`，即按 IO 压力排序。自部署的 `deploy.sh` 只替换二进制，不安装单元。本功能上线后，需手动运行一次 `orca-factory-driver install`，写入并启用这个定时器。
 
 ### 自部署（OF-152）
 
