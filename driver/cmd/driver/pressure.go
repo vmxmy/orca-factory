@@ -72,7 +72,13 @@ func samplePressure(ctx context.Context, root string, now time.Time) ([]byte, er
 	}()
 	select {
 	case s := <-done:
-		return s.line, s.err
+		if s.err == nil {
+			s.err = ctx.Err()
+		}
+		if s.err != nil {
+			return nil, s.err
+		}
+		return s.line, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
