@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -59,39 +59,47 @@ func pressureSample(ctx context.Context, root, state string, now time.Time) erro
 	return appendPressure(state, now, line)
 }
 
-// samplePressure returns as soon as ctx expires, even when a read of /proc or
-// a cgroup file is stuck; the abandoned read finishes in the background. The
-// sample completes when its goroutine records it under mu; it is kept when that
-// instant is before the deadline, by the clock rather than the timer callback,
-// however late this goroutine resumes to collect it.
+// samplePressure returns as soon as ctx expires while a read of /proc or a
+// cgroup file is still running, even a stuck one; the abandoned read finishes
+// in the background. Once every file is read, only CPU work remains, so it
+// waits for the line and keeps it when the line was built before the deadline.
 func samplePressure(ctx context.Context, root string, now time.Time) ([]byte, error) {
-	var (
-		mu       sync.Mutex
-		line     []byte
-		err      error
-		recorded bool
-	)
-	deadline, bounded := ctx.Deadline()
-	done := make(chan struct{})
+	type sampled struct {
+		line  []byte
+		err   error
+		built time.Time
+	}
+	var read atomic.Bool
+	done := make(chan sampled, 1)
 	go func() {
-		sampled, sampleErr := pressureLine(ctx, root, now)
-		mu.Lock()
-		defer mu.Unlock()
-		if ctx.Err() == nil && (!bounded || time.Now().Before(deadline)) {
-			line, err, recorded = sampled, sampleErr, true
+		cgroups, err := pressureCgroups(ctx, root+"/sys/fs/cgroup")
+		var host map[string]any
+		if err == nil {
+			host = pressureHost(root)
 		}
-		close(done)
+		read.Store(true)
+		var line []byte
+		if err == nil {
+			line, err = pressureLine(now, host, cgroups)
+		}
+		done <- sampled{line, err, time.Now()}
 	}()
+	var s sampled
 	select {
-	case <-done:
+	case s = <-done:
 	case <-ctx.Done():
+		if !read.Load() {
+			return nil, ctx.Err()
+		}
+		s = <-done
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if !recorded {
-		return nil, ctx.Err()
+	if s.err != nil {
+		return nil, s.err
 	}
-	return line, err
+	if deadline, ok := ctx.Deadline(); ok && !s.built.Before(deadline) {
+		return nil, context.DeadlineExceeded
+	}
+	return s.line, nil
 }
 
 func appendPressure(state string, now time.Time, line []byte) error {
@@ -119,12 +127,8 @@ func appendDayFile(dir *os.Root, name string, line []byte) error {
 	return errors.Join(err, file.Close())
 }
 
-func pressureLine(ctx context.Context, root string, now time.Time) ([]byte, error) {
-	cgroups, err := pressureCgroups(ctx, root+"/sys/fs/cgroup")
-	if err != nil {
-		return nil, err
-	}
-	line, err := json.Marshal(map[string]any{"time": now.Format(time.RFC3339), "host": pressureHost(root), "cgroups": cgroups})
+func pressureLine(now time.Time, host map[string]any, cgroups []map[string]any) ([]byte, error) {
+	line, err := json.Marshal(map[string]any{"time": now.Format(time.RFC3339), "host": host, "cgroups": cgroups})
 	if err != nil {
 		return nil, err
 	}
