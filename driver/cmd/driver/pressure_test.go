@@ -104,7 +104,7 @@ func TestPressureSampleRecordsPools(t *testing.T) {
 	}
 }
 
-func TestPressureSampleCutsTornTails(t *testing.T) {
+func TestPressureSampleCutsTodaysTornTail(t *testing.T) {
 	state := t.TempDir()
 	today := filepath.Join(state, "pressure", "2026-11-30.jsonl")
 	earlier := filepath.Join(state, "pressure", "2026-11-29.jsonl")
@@ -122,13 +122,25 @@ func TestPressureSampleCutsTornTails(t *testing.T) {
 	if len(lines) != 2 || string(lines[0]) != `{"n":1}` || !json.Valid(lines[1]) {
 		t.Fatalf("today: %q", raw)
 	}
-	if got, err := os.ReadFile(earlier); err != nil || string(got) != "{\"n\":2}\n" {
-		t.Fatalf("earlier day: %q %v", got, err)
+	if got, err := os.ReadFile(earlier); err != nil || string(got) != "{\"n\":2}\n{\"n\":3" {
+		t.Fatalf("earlier day changed: %q %v", got, err)
+	}
+}
+
+func TestPressureSampleExpiredWritesNothing(t *testing.T) {
+	state := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.Local)
+	if err := pressureSample(ctx, t.TempDir(), state, now); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want canceled", err)
+	}
+	if _, err := os.Stat(filepath.Join(state, "pressure", "2026-11-30.jsonl")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("day file created after expiry: %v", err)
 	}
 }
 
 func TestPressureDeadlineWhileDayFileLocked(t *testing.T) {
-	root := t.TempDir()
 	state := t.TempDir()
 	day := filepath.Join(state, "pressure", "2026-11-30.jsonl")
 	writeTestFile(t, day, "{}\n")
@@ -148,9 +160,7 @@ func TestPressureDeadlineWhileDayFileLocked(t *testing.T) {
 	defer cancel()
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.Local)
 	sampled := make(chan error, 1)
-	go func() { sampled <- pressureSample(ctx, root, state, now) }()
-	ran := make(chan error, 1)
-	go func() { ran <- pressureRun(ctx, root, state, now) }()
+	go func() { sampled <- pressureSample(ctx, t.TempDir(), state, now) }()
 	select {
 	case err := <-sampled:
 		if !errors.Is(err, context.DeadlineExceeded) {
@@ -162,8 +172,8 @@ func TestPressureDeadlineWhileDayFileLocked(t *testing.T) {
 	if err := syscall.Flock(int(held.Fd()), syscall.LOCK_UN); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-ran; !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("run: got %v, want deadline exceeded", err)
+	if err := syscall.Flock(int(held.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
 	}
 	if got, err := os.ReadFile(day); err != nil || string(got) != "{}\n" {
 		t.Fatalf("day file after the deadline: %q %v", got, err)
