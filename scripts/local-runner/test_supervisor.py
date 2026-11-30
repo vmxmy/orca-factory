@@ -208,7 +208,7 @@ class SupervisorTests(unittest.TestCase):
     def test_log_redaction(self):
         msg=m.redact("jit-value ghp_example123 Bearer hidden", "jit-value")
         self.assertNotIn("jit-value",msg);self.assertNotIn("ghp_example123",msg);self.assertNotIn("hidden",msg)
-    def run_main_with_proc(self, root, io_values, available_kb):
+    def run_main_with_proc(self, root, io_values, available_kb, stop_on=None):
         recorded=Path(__file__).parents[2]/"driver"/"testdata"/"recorded"
         pressure=root/"proc"/"pressure"/"io"
         def write(io):
@@ -228,7 +228,8 @@ class SupervisorTests(unittest.TestCase):
         argv=["supervisor.py","--image-file",str(image),"--state-dir",str(root/"state"),"--slot","2","--max-cycles","1"]
         try:
             with patch.object(m,"PROC",root/"proc"), patch("sys.argv",argv), patch.object(m.signal,"signal"), \
-                 patch.object(m,"recover"), patch.object(m,"one_cycle") as one_cycle, patch.object(m,"event") as event, \
+                 patch.object(m,"recover"), patch.object(m,"one_cycle") as one_cycle, \
+                 patch.object(m,"event",side_effect=lambda kind, **_: m.STOP.set() if kind == stop_on else None) as event, \
                  patch.object(m.STOP,"wait",side_effect=tick) as stop_wait:
                 m.main()
         finally:m.STOP.clear()
@@ -251,6 +252,18 @@ class SupervisorTests(unittest.TestCase):
             self.assertEqual(waits,0)
             one_cycle.assert_called_once()
             self.assertEqual(kinds,["admission_unreadable","supervisor_stopped"])
+    def test_admission_malformed_io_does_not_block_registration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            one_cycle,kinds,_,waits=self.run_main_with_proc(Path(directory),["30bad"],12*1024*1024)
+            self.assertEqual(waits,0)
+            one_cycle.assert_called_once()
+            self.assertEqual(kinds,["admission_unreadable","supervisor_stopped"])
+    def test_admission_stop_during_release_skips_registration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            one_cycle,kinds,_,waits=self.run_main_with_proc(Path(directory),["30","3"],12*1024*1024,stop_on="admission_released")
+            self.assertEqual(waits,1)
+            one_cycle.assert_not_called()
+            self.assertEqual(kinds,["admission_held","admission_released","supervisor_stopped"])
     def test_not_owned_is_never_removed(self):
         self.assertFalse(m.owned_container({"Config":{"Labels":{"orca.local-runner.owner":"other"}}},"ours"))
         self.assertTrue(m.owned_container({"Config":{"Labels":{"orca.local-runner.owner":"ours"}}},"ours"))

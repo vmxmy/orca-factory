@@ -207,7 +207,7 @@ def recover(path, owner):
 
 
 def host_pressure():
-    io = re.search(r"^some .*\bavg60=([0-9.]+)", (PROC / "pressure" / "io").read_text(), re.M)
+    io = re.search(r"^some\b.*\bavg60=(\d+(?:\.\d+)?)(?=\s|$)", (PROC / "pressure" / "io").read_text(), re.M)
     memory = re.search(r"^MemAvailable:\s+(\d+) kB$", (PROC / "meminfo").read_text(), re.M)
     if not io or not memory:
         raise ValueError("unrecognized proc format")
@@ -314,7 +314,7 @@ def main():
     try:
         recover(path, owner)
         while not STOP.is_set() and (args.max_cycles == 0 or count < args.max_cycles):
-            if admit(args.slot):
+            if admit(args.slot) and not STOP.is_set():
                 one_cycle(args, owner, path, image)
                 count += 1
     except Exception:
