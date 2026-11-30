@@ -160,6 +160,8 @@ type Scheduler struct {
 	// Each continuous pause can trigger one successful notification.
 	memoryPausedSince time.Time
 	memoryNotified    bool
+	// After this pause sees IO >= hostIONotifyNow, skip the 15-minute wait until one notification succeeds.
+	memoryNotifyNow bool
 	// reapFailures holds each ticket's continuous dead-process reap failures,
 	// keyed by repository and identifier; a restart starts them over.
 	reapFailures   map[string]reapStreak
@@ -1100,9 +1102,13 @@ func (s *Scheduler) checkHostMemory(ctx context.Context, now time.Time) {
 	if held && !s.hostMemory.Paused {
 		s.memoryPausedSince = now
 		s.memoryNotified = false
+		s.memoryNotifyNow = false
 	}
 	s.hostMemory = status.HostMemory{Paused: held, Since: s.memoryHeldSince, Reading: reading, CgroupError: cgroupError}
-	if held && !s.memoryNotified && (now.Sub(s.memoryPausedSince) >= hostMemoryNotifyAfter || reading.IOSomeAvg60 >= hostIONotifyNow) {
+	if held && reading.IOSomeAvg60 >= hostIONotifyNow {
+		s.memoryNotifyNow = true
+	}
+	if held && !s.memoryNotified && (s.memoryNotifyNow || now.Sub(s.memoryPausedSince) >= hostMemoryNotifyAfter) {
 		if notifier, ok := s.Backend.(interface {
 			NotifyHostMemory(context.Context, status.HostMemory) error
 		}); ok {
