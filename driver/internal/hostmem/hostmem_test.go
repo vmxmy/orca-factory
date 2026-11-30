@@ -8,7 +8,10 @@ import (
 	"testing"
 )
 
-const gib = 1 << 30
+const (
+	gib                 = 1 << 30
+	recordedIOSomeAvg60 = 1.14
+)
 
 func recorded(t *testing.T, sample string) []byte {
 	t.Helper()
@@ -27,6 +30,7 @@ func readProc(t *testing.T, meminfo, pressure []byte) Reading {
 		"sys/fs/cgroup/cgroup.controllers": recorded(t, "cgroup-memory/cgroup.controllers.txt"),
 		"proc/meminfo":                     meminfo,
 		"proc/pressure/memory":             pressure,
+		"proc/pressure/io":                 recorded(t, "proc-pressure-io.txt"),
 	} {
 		path := filepath.Join(root, dest)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -45,7 +49,7 @@ func readProc(t *testing.T, meminfo, pressure []byte) Reading {
 
 func TestParseRecordedProcSamples(t *testing.T) {
 	got := readProc(t, recorded(t, "proc-meminfo.txt"), recorded(t, "proc-pressure-memory.txt"))
-	want := Reading{Source: "host", Available: 33843404 * 1024, SomeAvg60: 0}
+	want := Reading{Source: "host", Available: 33843404 * 1024, SomeAvg60: 0, IOSomeAvg60: recordedIOSomeAvg60}
 	if got != want {
 		t.Fatalf("Read = %+v, want %+v", got, want)
 	}
@@ -68,7 +72,7 @@ func TestReadSomeAvg60FromRecordedPressureFormat(t *testing.T) {
 	}
 	pressure := strings.Join(lines, "\n")
 	got := readProc(t, recorded(t, "proc-meminfo.txt"), []byte(pressure))
-	if want := (Reading{Source: "host", Available: 33843404 * 1024, SomeAvg60: 22.22}); got != want {
+	if want := (Reading{Source: "host", Available: 33843404 * 1024, SomeAvg60: 22.22, IOSomeAvg60: recordedIOSomeAvg60}); got != want {
 		t.Fatalf("Read = %+v, want %+v from %q", got, want, pressure)
 	}
 }
@@ -103,6 +107,23 @@ func TestDecideHoldsAndReleasesWithHysteresis(t *testing.T) {
 	}
 }
 
+func TestDecideHoldsOnIOPressure(t *testing.T) {
+	ample := Reading{Available: 30 * gib}
+	for _, tc := range []struct {
+		held bool
+		io   float64
+		want bool
+	}{
+		{false, 19.9, false}, {false, 20, true}, {true, 5, true}, {true, 4.9, false},
+	} {
+		reading := ample
+		reading.IOSomeAvg60 = tc.io
+		if got := Decide(tc.held, reading); got != tc.want {
+			t.Fatalf("Decide(held=%v, io=%v) = %v, want %v", tc.held, tc.io, got, tc.want)
+		}
+	}
+}
+
 func cgroupFixture(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
@@ -120,6 +141,7 @@ func cgroupFixture(t *testing.T) string {
 	write("proc/self/cgroup", self)
 	write("proc/meminfo", recorded(t, "proc-meminfo.txt"))
 	write("proc/pressure/memory", recorded(t, "proc-pressure-memory.txt"))
+	write("proc/pressure/io", recorded(t, "proc-pressure-io.txt"))
 	controllers := recorded(t, "cgroup-memory/cgroup.controllers.txt")
 	for path := strings.TrimSpace(strings.TrimPrefix(string(self), "0::")); ; path = filepath.Dir(path) {
 		dir := filepath.Join("sys/fs/cgroup", path)
@@ -163,8 +185,10 @@ func TestReadRecordedCgroupAncestors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if merged != want[0] {
-		t.Fatalf("Read = %+v, want %+v", merged, want[0])
+	wantMerged := want[0]
+	wantMerged.IOSomeAvg60 = recordedIOSomeAvg60
+	if merged != wantMerged {
+		t.Fatalf("Read = %+v, want %+v", merged, wantMerged)
 	}
 }
 
@@ -179,8 +203,9 @@ func TestReadSkipsCgroupLevelsWithoutMemoryMax(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Reading{
-		Source:    "/user.slice/user-1000.slice/user@1000.service/orca.slice/orca-workloads.slice",
-		Available: 34359738368 - 8672956416 + 3171840000 + 1142583296,
+		Source:      "/user.slice/user-1000.slice/user@1000.service/orca.slice/orca-workloads.slice",
+		Available:   34359738368 - 8672956416 + 3171840000 + 1142583296,
+		IOSomeAvg60: recordedIOSomeAvg60,
 	}
 	if got != want {
 		t.Fatalf("Read = %+v, want %+v", got, want)
@@ -205,8 +230,8 @@ func TestCgroupReadFailureKeepsReadableLevels(t *testing.T) {
 	base := "/user.slice/user-1000.slice/user@1000.service/orca.slice"
 	workloads := base + "/orca-workloads.slice"
 	leaf := strings.TrimSpace(strings.TrimPrefix(string(recorded(t, "cgroup-memory/proc-self-cgroup.txt")), "0::"))
-	wantWorkloads := Reading{Source: workloads, Available: 34359738368 - 8672956416 + 3171840000 + 1142583296}
-	wantParent := Reading{Source: base, Available: 38654705664 - 10319032320 + 3360944128 + 1410326528}
+	wantWorkloads := Reading{Source: workloads, Available: 34359738368 - 8672956416 + 3171840000 + 1142583296, IOSomeAvg60: recordedIOSomeAvg60}
+	wantParent := Reading{Source: base, Available: 38654705664 - 10319032320 + 3360944128 + 1410326528, IOSomeAvg60: recordedIOSomeAvg60}
 	for _, tc := range []struct {
 		name, path string
 		remove     []string

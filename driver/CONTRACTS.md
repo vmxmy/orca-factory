@@ -78,6 +78,7 @@
 | 飞书 tables 列表为 `tables[]{id,name,records_count,rev}` 与 `total`；后端按表名定位，字段按 ID 引用并校验类型与选项 | `feishu/bot-tables-list.json`、`feishu/tables-list.json`、`feishu/fields-list.json`、`feishu/bot-fields-list-events.json` | `issues.TestRecordedFeishuBotSchemaAndTables`、`feishu.TestRecordedFieldsAndSchema`、`feishu.TestTablesListsIDsByName` |
 | 飞书开启高级权限、未给应用分配受限角色时，应用（edit 协作者）读到全部行与字段（`record_scope: all_records`），写入成功 | `feishu/bot-tickets-list-advperm.json` | `issues.TestRecordedFeishuAdvancedPermissionUnfiltered` |
 | 飞书写入以 field ID 为键生效（字段改名不影响）；应用身份可更新票据、追加事件 | `feishu/bot-tickets-update.json`（字段名写入；ID 写入为人工实测）、`feishu/bot-tickets-batch-get.json`、`feishu/bot-events-create.json` | `issues.TestRecordedFeishuBotWritesKeyedByFieldID` |
+| `/proc/pressure/io` 为 `some`、`full` 两行，各含 `avg10=`、`avg60=`、`avg300=` 百分比与 `total=` 微秒；hostmem 只取主机 `some` 行的 `avg60`，读不到文件或缺该值时 `Read` 返回错误，调度器不按内存暂停（OF-715） | `proc-pressure-io.txt`（2026-11-30 本机 `cat /proc/pressure/io` 原样输出） | `hostmem.TestParseRecordedProcSamples`、`hostmem.TestDecideHoldsOnIOPressure` |
 
 部署新二进制前运行 `driver selftest --live`：对真实的 Orca、选定票据后端、git 与审查员命令只读地复核上述契约（只调用一次审查员）。
 

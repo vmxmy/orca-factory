@@ -1781,6 +1781,33 @@ func TestHostMemoryHoldNotifiesOnceAfterFifteenMinutes(t *testing.T) {
 		t.Fatalf("hold starts: %+v", b.notices)
 	}
 }
+func TestHostMemoryNotifiesImmediatelyOnSevereIOPressure(t *testing.T) {
+	for _, tc := range []struct {
+		io      float64
+		notices []int
+	}{
+		{60, []int{1, 1, 1}},
+		{30, []int{0, 0, 0}},
+	} {
+		b := &hostMemoryNotifyBackend{}
+		s := setup(&b.fakeBackend)
+		s.Backend = b
+		start := s.Now()
+		s.HostMemory = func() (hostmem.Reading, error) {
+			return hostmem.Reading{Source: "host", Available: 30 << 30, IOSomeAvg60: tc.io}, nil
+		}
+		for i, elapsed := range []time.Duration{0, time.Minute, 14*time.Minute + 59*time.Second} {
+			s.Now = func() time.Time { return start.Add(elapsed) }
+			if err := s.Tick(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if got := s.HostMemoryStatus(); !got.Paused || len(b.notices) != tc.notices[i] {
+				t.Fatalf("io %v at %v: paused=%v notices=%d, want paused and %d notices", tc.io, elapsed, got.Paused, len(b.notices), tc.notices[i])
+			}
+		}
+	}
+}
+
 func TestHostMemoryNotifyClockExcludesUnreadableRounds(t *testing.T) {
 	b := &hostMemoryNotifyBackend{}
 	s := setup(&b.fakeBackend)

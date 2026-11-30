@@ -262,7 +262,7 @@ func (r *Runtime) NotifyHostMemory(ctx context.Context, memory status.HostMemory
 	if r.Now != nil {
 		now = r.Now()
 	}
-	sent, err := sendNoticeText(ctx, nil, fmt.Sprintf("内存吃紧，已暂停认领与新建终端 %s：可用量 %d bytes，some avg60 %.2f，限制来源 %s；用 systemd-cgls 与该切片的 memory.peak 找占用大户，读数恢复后自动放开。", now.Sub(memory.Since).Round(time.Second), memory.Reading.Available, memory.Reading.SomeAvg60, memory.Reading.Source))
+	sent, err := sendNoticeText(ctx, nil, fmt.Sprintf("内存或 IO 吃紧，已暂停认领与新建终端 %s：可用量 %d bytes，some avg60 %.2f，IO some avg60 %.2f，限制来源 %s；用 systemd-cgls 与该切片的 memory.peak 找占用大户，读数恢复后自动放开。", now.Sub(memory.Since).Round(time.Second), memory.Reading.Available, memory.Reading.SomeAvg60, memory.Reading.IOSomeAvg60, memory.Reading.Source))
 	if !sent && err == nil {
 		return fmt.Errorf("%w: AGENT_FEISHU_NOTIFY_CHAT is empty", errNoticeNotSent)
 	}

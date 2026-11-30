@@ -1058,7 +1058,11 @@ func (s *Scheduler) restartOrcaService(ctx context.Context) {
 	}
 }
 
-const hostMemoryNotifyAfter = 15 * time.Minute
+const (
+	hostMemoryNotifyAfter = 15 * time.Minute
+	// hostIONotifyNow skips the 15-minute wait: IO this saturated stalls running work.
+	hostIONotifyNow = 50
+)
 
 // checkHostMemory applies the host and all readable cgroup limits each round.
 func (s *Scheduler) checkHostMemory(ctx context.Context, now time.Time) {
@@ -1074,7 +1078,7 @@ func (s *Scheduler) checkHostMemory(ctx context.Context, now time.Time) {
 		return
 	}
 	if s.hostMemory.Error != "" {
-		s.logger().Warn("host memory readable again", "available", reading.Available, "some_avg60", reading.SomeAvg60)
+		s.logger().Warn("host memory readable again", "available", reading.Available, "some_avg60", reading.SomeAvg60, "io_some_avg60", reading.IOSomeAvg60)
 	}
 	var cgroupError string
 	if err != nil {
@@ -1098,7 +1102,7 @@ func (s *Scheduler) checkHostMemory(ctx context.Context, now time.Time) {
 		s.memoryNotified = false
 	}
 	s.hostMemory = status.HostMemory{Paused: held, Since: s.memoryHeldSince, Reading: reading, CgroupError: cgroupError}
-	if held && !s.memoryNotified && now.Sub(s.memoryPausedSince) >= hostMemoryNotifyAfter {
+	if held && !s.memoryNotified && (now.Sub(s.memoryPausedSince) >= hostMemoryNotifyAfter || reading.IOSomeAvg60 >= hostIONotifyNow) {
 		if notifier, ok := s.Backend.(interface {
 			NotifyHostMemory(context.Context, status.HostMemory) error
 		}); ok {

@@ -852,7 +852,7 @@ func (p doctorProbe) checkHostMemory() healthCheck {
 		// Snapshots predating cgroup support only recorded host readings.
 		source = "host"
 	}
-	detail := map[string]any{"available": memory.Reading.Available, "some_avg60": memory.Reading.SomeAvg60, "source": source, "snapshot_state": view.State}
+	detail := map[string]any{"available": memory.Reading.Available, "some_avg60": memory.Reading.SomeAvg60, "io_some_avg60": memory.Reading.IOSomeAvg60, "source": source, "snapshot_state": view.State}
 	if memory.Error != "" {
 		detail["error"] = memory.Error
 		return healthCheck{Status: healthWarn, Reason: "读不到主机内存读数，调度器不按内存暂停：" + memory.Error, Details: detail}
