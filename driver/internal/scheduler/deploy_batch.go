@@ -17,43 +17,6 @@ const selfDeployBatchLimit = 3
 type deployBatchKey struct{}
 type deployBatch struct{ tickets []Ticket }
 
-func deploymentSHA(p *merge.Progress) string {
-	if p.Deployment != nil && p.Deployment.Batch != nil {
-		return p.Deployment.Batch.SHA
-	}
-	return p.MergeSHA
-}
-func deploymentBatchBinding(d *merge.DeploymentProgress) *merge.DeploymentBatch {
-	if d == nil {
-		return nil
-	}
-	return d.Batch
-}
-func validDeploymentBatch(p *merge.Progress) bool {
-	d := p.Deployment
-	if d == nil || d.Batch == nil {
-		return true
-	}
-	b := d.Batch
-	if !d.Self || p.Phase != "merged" || !commitID(b.SHA) || len(b.Members) < 2 || len(b.Members) > selfDeployBatchLimit || b.Members[len(b.Members)-1].MergeSHA != b.SHA {
-		return false
-	}
-	seen := map[string]bool{}
-	queues := map[string]bool{}
-	found := false
-	for _, m := range b.Members {
-		if m.TicketID == "" || m.QueueID == "" || !commitID(m.MergeSHA) || seen[m.TicketID] || queues[m.QueueID] {
-			return false
-		}
-		seen[m.TicketID] = true
-		queues[m.QueueID] = true
-		if m.TicketID == p.TicketID {
-			found = m.QueueID == p.QueueID && m.MergeSHA == p.MergeSHA
-		}
-	}
-	return found
-}
-
 // candidateMerged reads GitHub, not the ledger: a squash whose merged receipt
 // failed is only visible there.
 func (r *Runtime) candidateMerged(ctx context.Context, t Ticket) (bool, error) {
@@ -88,37 +51,20 @@ func (r *Runtime) refreshBatchTicket(ctx context.Context, t Ticket) (Ticket, err
 
 func (r *Runtime) advanceMergeQueue(ctx context.Context, rows []Ticket) error {
 	head := rows[0]
-	policy := deploymentFor(head, r.Repositories[head.Repo].Env)
-	if policy == nil || !policy.Self || policy.State != "pending" && policy.Batch == nil {
+	decision := decideDeployQueue(rows, func(repo string) map[string]string {
+		return r.Repositories[repo].Env
+	})
+	switch decision.Action {
+	case deployQueueSingle:
 		return r.advanceMerge(ctx, head)
-	}
-	// A partial batch binding is recovered from any member before more merges.
-	for _, t := range rows {
-		if t.Progress != nil && deploymentBatchBinding(t.Progress.Deployment) != nil {
-			for _, member := range t.Progress.Deployment.Batch.Members {
-				if member.TicketID == head.ID {
-					return r.resumeDeployBatch(ctx, rows, t.Progress.Deployment.Batch)
-				}
-			}
-		}
-	}
-	if head.Owner != machine.OwnerMerge || policy.State != "pending" || policy.Recovery != nil || policy.Reruns != 0 || !policy.StartedAt.IsZero() {
-		return r.advanceMerge(ctx, head)
-	}
-	// A later squash already merged but paused awaits recovery; installing the
-	// prefix now would deploy an older main before that decision.
-	for _, t := range rows[1:] {
-		if p := t.Progress; p != nil && t.Handoff != nil && p.QueueID == t.Handoff.QueueID && p.Phase == "merged" && p.Deployment != nil && p.Deployment.State == "paused" && p.Deployment.Batch == nil {
-			runx.LoggerFrom(ctx).Info("self deployment held behind a paused merged squash", "ticket", head.Identifier, "held_by", t.Identifier)
-			return nil
-		}
+	case deployQueueResumeBatch:
+		return r.resumeDeployBatch(ctx, rows, decision.ResumeBatch)
+	case deployQueueHold:
+		runx.LoggerFrom(ctx).Info("self deployment held behind a paused merged squash", "ticket", head.Identifier, "held_by", decision.HeldBy)
+		return nil
 	}
 	batch := &deployBatch{}
-	for _, t := range rows[:min(len(rows), selfDeployBatchLimit)] {
-		d := deploymentFor(t, r.Repositories[t.Repo].Env)
-		if t.Owner != machine.OwnerMerge || d == nil || !d.Self || d.State != "pending" || d.Batch != nil || d.Recovery != nil || d.Reruns != 0 || !d.StartedAt.IsZero() || d.Smoke != policy.Smoke {
-			break
-		}
+	for _, t := range decision.Candidates {
 		if len(batch.tickets) > 0 {
 			merged, err := r.candidateMerged(ctx, t)
 			if err != nil {

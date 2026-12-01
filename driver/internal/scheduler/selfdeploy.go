@@ -98,13 +98,6 @@ var errSelfDeployRestartPending = errors.New("self deployment restart pending: t
 // its install returned to pending; the next tick installs again.
 var errSelfDeployReinstall = errors.New("self deployment interrupted before install; reinstalling")
 
-func selfDeployFlag(self bool) string {
-	if self {
-		return "1"
-	}
-	return ""
-}
-
 func (r *Runtime) runFor(ctx context.Context, timeout time.Duration, dir, path string, args ...string) ([]byte, error) {
 	run := r.Run
 	if run == nil {
@@ -155,10 +148,6 @@ func fileExists(path string) (bool, error) {
 	return err == nil, err
 }
 
-func guardUnit(sha string) string {
-	return "orca-factory-self-deploy-guard-" + sha[:12]
-}
-
 // deploySelf waits in pending, then records deploy-intent before installing.
 // Keeping the idle wait in pending also permits retries after retry-workflow,
 // whose deploy-intent cannot return to pending without a new recovery decision.
@@ -172,24 +161,19 @@ func (r *Runtime) deploySelf(ctx context.Context, t Ticket, p *merge.Progress) e
 		now = r.Now()
 	}
 	idleTimeout := r.selfMarker(sha, markerIdleTimeout)
-	timeouts := 0
+	var timeoutRaw string
 	if data, err := os.ReadFile(idleTimeout); err == nil {
-		timestamp, count, _ := strings.Cut(string(data), " ")
-		timedOut, err := time.Parse(time.RFC3339Nano, timestamp)
-		if err != nil {
-			return err
-		}
-		timeouts, err = strconv.Atoi(count)
-		if err != nil {
-			return err
-		}
-		if remaining := timedOut.Add(selfDeployIdleRetry).Sub(now); remaining > 0 {
-			return fmt.Errorf("%w，%s 后重试", errSelfDeployIdleTimeout, remaining)
-		}
+		timeoutRaw = string(data)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	round := timeouts + 1
+	round, remaining, err := decideSelfDeployCooldown(timeoutRaw, now, selfDeployIdleRetry)
+	if err != nil {
+		return err
+	}
+	if remaining > 0 {
+		return fmt.Errorf("%w，%s 后重试", errSelfDeployIdleTimeout, remaining)
+	}
 	unlock, err := r.deployLock()
 	if err != nil {
 		return err
@@ -403,33 +387,27 @@ func (r *Runtime) awaitIdle(marker string, now time.Time, report func(elapsed ti
 	if err != nil {
 		return err
 	}
-	startText, reportedText, _ := strings.Cut(string(data), " ")
-	started, err := time.Parse(time.RFC3339Nano, startText)
-	if err != nil {
-		return err
-	}
-	reported, err := time.ParseDuration(reportedText)
-	if err != nil {
-		return err
-	}
 	state, err := maintenance.Status()
 	if err != nil {
 		return err
 	}
-	if !state.WritersActive && !state.SessionsActive {
+	decision, err := decideSelfDeployIdleWait(string(data), state.WritersActive, state.SessionsActive, now, selfDeployIdleReport, selfDeployIdleWait)
+	if err != nil {
+		return err
+	}
+	if decision.Done {
 		return nil
 	}
-	elapsed := now.Sub(started)
-	if step := elapsed.Truncate(selfDeployIdleReport); step > reported {
-		report(step)
-		if err = writeIdleWait(marker, started, step); err != nil {
+	if decision.ShouldReport {
+		report(decision.ReportStep)
+		if err = writeIdleWait(marker, decision.Started, decision.ReportStep); err != nil {
 			return err
 		}
 	}
-	if elapsed >= selfDeployIdleWait {
-		return fmt.Errorf("%w，已等待 %s", errSelfDeployIdleTimeout, elapsed.Round(time.Millisecond))
+	if decision.TimedOut {
+		return fmt.Errorf("%w，已等待 %s", errSelfDeployIdleTimeout, decision.Elapsed.Round(time.Millisecond))
 	}
-	return fmt.Errorf("%w，已等待 %s", errSelfDeployIdleWaiting, elapsed.Round(time.Second))
+	return fmt.Errorf("%w，已等待 %s", errSelfDeployIdleWaiting, decision.Elapsed.Round(time.Second))
 }
 
 func writeIdleWait(path string, started time.Time, reported time.Duration) error {

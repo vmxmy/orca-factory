@@ -234,19 +234,16 @@ func (e *Executor) execute(ctx context.Context, t Ticket, restored *checkpoint, 
 		if stepErr != nil {
 			return stepErr
 		}
-		charged := next.Infra > previous.Infra
 		if action != nil {
 			if actionErr := action(fx); actionErr != nil {
 				return actionErr
 			}
 		}
-		// Reads inside the authorized action may consume this same ticket budget.
-		next.Infra = result.State.Infra + (next.Infra - previous.Infra)
 		result.State = next
 		status.Push(e.Now(), func(view *status.View) {
 			status.SetTicket(view, status.Ticket{Repo: c.Repo, Identifier: t.Identifier, Owner: string(next.Owner), Phase: string(next.Phase)}, next.Owner == machine.OwnerExecutor || next.Owner == machine.OwnerMerge)
 		})
-		if next.Phase == machine.PhaseResolver && (next.Infra >= machine.DefaultLimits.Infra || next.Corrections > machine.DefaultLimits.Corrections || ev == machine.EvWorkerScopeBlocked || ev == machine.EvCorrectionStalled || ev == machine.EvWorkerOverrun) {
+		if eff, ok := machine.FindEffect(fx, machine.EffectEnqueueResolver); ok && eff.Handoff {
 			evidence := string(previous.Phase)
 			if previous.Phase == machine.PhaseReview {
 				evidence += "；审查命令档位: " + reviewerTier
@@ -266,8 +263,8 @@ func (e *Executor) execute(ctx context.Context, t Ticket, restored *checkpoint, 
 			e.logger().Info("resolver handoff", withWorkerSubject(failedSubject, "reason", next.HumanReason, "evidence", evidence)...)
 			return e.handoff(ctx, t, next, evidence, result.RunID, &cp)
 		}
-		if charged {
-			if err := e.backoff(ctx, next.Infra); err != nil {
+		if eff, ok := machine.FindEffect(fx, machine.EffectRetryAfterBackoff); ok {
+			if err := e.backoff(ctx, eff.RetryAttempt); err != nil {
 				return err
 			}
 		}
@@ -314,9 +311,22 @@ func (e *Executor) execute(ctx context.Context, t Ticket, restored *checkpoint, 
 		return nil
 	}
 
+	if err = e.retryRead(ctx, t, &result, "baseline lookup", func() error {
+		var readErr error
+		baseline, readErr = e.Tools.Baseline(ctx, c.Repo)
+		if readErr != nil {
+			return readErr
+		}
+		if baseline == "" {
+			return errors.New("baseline lookup failed")
+		}
+		return nil
+	}); err != nil {
+		return result, err
+	}
 	var parkReason string
 	err = transition(machine.EvClaim, func(fx []machine.Effect) error {
-		if !hasEffect(fx, "worker-start-with-request-id") {
+		if !machine.HasEffect(fx, machine.EffectWorkerStart) {
 			return errors.New("claim lacks worker effect")
 		}
 		var receipt orca.Receipt
@@ -338,20 +348,6 @@ func (e *Executor) execute(ctx context.Context, t Ticket, restored *checkpoint, 
 				return errors.New("Orca run receipt missing ID")
 			}
 			e.Heartbeat.SetRun(result.RunID)
-		}
-		callErr = e.retryRead(ctx, t, &result, "baseline lookup", func() error {
-			var readErr error
-			baseline, readErr = e.Tools.Baseline(ctx, c.Repo)
-			if readErr != nil {
-				return readErr
-			}
-			if baseline == "" {
-				return errors.New("baseline lookup failed")
-			}
-			return nil
-		})
-		if callErr != nil {
-			return callErr
 		}
 		if restored != nil && cp.Corrections > 0 && baseline != cp.Baseline {
 			// A correction may span main advancing: the new worker must branch from
@@ -755,20 +751,20 @@ func (e *Executor) execute(ctx context.Context, t Ticket, restored *checkpoint, 
 	if err = e.reportFrozenGateSpecRefresh(ctx, t, &result); err != nil {
 		return result, err
 	}
+	doneOpenPR := e.external("open-pr")
+	var pr *github.PullRequest
+	if err = e.retryRead(ctx, t, &result, "PR lookup", func() error {
+		var readErr error
+		pr, readErr = e.GitHub.FindOpenPR(ctx, c.Owner, c.Repository, branch)
+		return readErr
+	}); err != nil {
+		doneOpenPR(err)
+		return result, err
+	}
 	err = transition(machine.EvOpenPR, func(fx []machine.Effect) (err error) {
-		done := e.external("open-pr")
-		defer func() { done(err) }()
-		if !hasEffect(fx, "open-pr-rest-idempotent-by-branch") {
+		defer func() { doneOpenPR(err) }()
+		if !machine.HasEffect(fx, machine.EffectOpenPR) {
 			return errors.New("missing PR effect")
-		}
-		var pr *github.PullRequest
-		callErr := e.retryRead(ctx, t, &result, "PR lookup", func() error {
-			var readErr error
-			pr, readErr = e.GitHub.FindOpenPR(ctx, c.Owner, c.Repository, branch)
-			return readErr
-		})
-		if callErr != nil {
-			return callErr
 		}
 		if pr != nil {
 			result.PR = *pr
@@ -777,6 +773,7 @@ func (e *Executor) execute(ctx context.Context, t Ticket, restored *checkpoint, 
 			if err != nil {
 				return err
 			}
+			var callErr error
 			result.PR, callErr = e.GitHub.CreatePR(ctx, c.Owner, c.Repository, github.CreatePRRequest{Head: branch, Base: "main", Title: t.Identifier + " " + t.Title, Body: body})
 			if callErr != nil {
 				return errors.New("PR creation failed; reconcile branch before retry")
@@ -795,15 +792,6 @@ var component = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 func explicitAutoReview(env map[string]string, name string) bool {
 	for _, flag := range strings.Split(env["AGENT_AUTO_REVIEW"], ",") {
 		if strings.TrimSpace(flag) == name {
-			return true
-		}
-	}
-	return false
-}
-
-func hasEffect(fx []machine.Effect, want machine.Effect) bool {
-	for _, f := range fx {
-		if f == want {
 			return true
 		}
 	}

@@ -8,9 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -56,21 +54,6 @@ type Verdict struct {
 // even after the agent branch and its remote-tracking ref are gone.
 type closedTicket struct{ State, Head string }
 
-var workspacePattern = regexp.MustCompile(`^([A-Z][A-Z0-9]*-[0-9]+)-(executor|resolver-([1-9][0-9]*))(?:-([0-9]+))?$`)
-
-func parseWorkspace(path string) (Workspace, bool) {
-	match := workspacePattern.FindStringSubmatch(filepath.Base(path))
-	if match == nil {
-		return Workspace{}, false
-	}
-	copyNumber, _ := strconv.Atoi(match[4])
-	if match[3] == "" {
-		return Workspace{Path: path, Ticket: match[1], Kind: "executor", Copy: copyNumber}, true
-	}
-	round, _ := strconv.Atoi(match[3])
-	return Workspace{Path: path, Ticket: match[1], Kind: "resolver", Round: round, Copy: copyNumber}, true
-}
-
 type resolverRound struct {
 	Ticket string
 	Round  int
@@ -81,33 +64,6 @@ type repositoryWorkspaces struct {
 	workspaces []Workspace
 	pinned     map[string]bool
 	err        error
-}
-
-// reclaimTargets selects every workspace of a closed ticket and, for any other
-// ticket, the resolver rounds older than its newest round and the Orca
-// duplicates of a round below that round's highest copy.
-func reclaimTargets(workspaces []Workspace, closed map[string]closedTicket) []Verdict {
-	newest := map[string]int{}
-	newestCopy := map[resolverRound]int{}
-	for _, w := range workspaces {
-		if w.Kind == "resolver" {
-			newest[w.Ticket] = max(newest[w.Ticket], w.Round)
-			round := resolverRound{w.Ticket, w.Round}
-			newestCopy[round] = max(newestCopy[round], w.Copy)
-		}
-	}
-	var targets []Verdict
-	for _, w := range workspaces {
-		switch c, ok := closed[w.Ticket]; {
-		case ok:
-			targets = append(targets, Verdict{Workspace: w, Reason: "ticket " + c.State})
-		case w.Kind == "resolver" && w.Round < newest[w.Ticket]:
-			targets = append(targets, Verdict{Workspace: w, Reason: fmt.Sprintf("superseded by resolver round %d", newest[w.Ticket])})
-		case w.Kind == "resolver" && w.Copy < newestCopy[resolverRound{w.Ticket, w.Round}]:
-			targets = append(targets, Verdict{Workspace: w, Reason: fmt.Sprintf("superseded by duplicate of resolver round %d", w.Round)})
-		}
-	}
-	return targets
 }
 
 // ReclaimWorkspaces removes the reclaimable Orca workspaces of every tracked
@@ -161,12 +117,7 @@ func (r *Runtime) ReclaimWorkspaces(ctx context.Context, dryRun bool, logger *sl
 			}
 			closed, canClose := r.closed[repo][v.Ticket]
 			v.Blocks = r.reclaimBlocks(ctx, v.Workspace, list.pinned[v.Path], workspaceTerminals, terminalErr, closed.Head, canClose)
-			v.Backup = canClose && len(v.Blocks) > 0
-			for _, block := range v.Blocks {
-				if block != "dirty" && block != "unpushed" {
-					v.Backup = false
-				}
-			}
+			v.Backup = canBackupReclaim(canClose, v.Blocks)
 			if !dryRun {
 				if v.Backup || len(v.Blocks) == 0 {
 					v.Blocks = r.removeWorkspace(ctx, v, workspaceTerminals, listings, logger)
@@ -242,19 +193,11 @@ func markReclaimGaveUp(marker string) []string {
 }
 
 func (r *Runtime) reclaimBlocks(ctx context.Context, w Workspace, pinned bool, terminals []orca.Terminal, terminalErr error, mergedHead string, canClose bool) []string {
-	var blocks []string
-	if pinned {
-		blocks = append(blocks, "pinned")
+	snaps := make([]terminalSnapshot, len(terminals))
+	for i, terminal := range terminals {
+		snaps[i] = terminalSnapshot{AgentIdentity: terminal.AgentIdentity, LastOutputAt: terminal.LastOutputAt}
 	}
-	if terminalErr != nil {
-		blocks = append(blocks, "terminal-unknown")
-	}
-	for _, terminal := range terminals {
-		if !canClose || terminal.AgentIdentity != "" || terminal.LastOutputAt <= 0 || r.clock().Sub(time.UnixMilli(terminal.LastOutputAt)) < reclaimTerminalIdle {
-			blocks = append(blocks, "terminal-running")
-			break
-		}
-	}
+	blocks := reclaimPrecheckBlocks(pinned, snaps, terminalErr != nil, canClose, r.clock())
 	status, err := r.command(ctx, w.Path, "git", "status", "--porcelain")
 	switch {
 	case err != nil:
