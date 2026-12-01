@@ -548,12 +548,12 @@ func (s *Scheduler) Tick(ctx context.Context) (tickErr error) {
 				action = Action{Kind: Resume, Attempt: t.Attempt, Phase: t.Phase}
 			} else {
 				state := machine.State{Owner: machine.OwnerExecutor, Phase: t.Phase, Attempt: t.Attempt, ExecFailures: max(0, t.Attempt-1)}
-				next, _, stepErr := machine.Step(state, machine.EvTick, machine.DefaultLimits)
+				next, fx, stepErr := machine.Step(state, machine.EvTick, machine.DefaultLimits)
 				if stepErr != nil {
 					return stepErr
 				}
-				if next.Owner == machine.OwnerResolver {
-					action = Action{Kind: Resolve, Attempt: t.Attempt, Phase: machine.PhaseResolver, Reason: "executor failed twice"}
+				if machine.HasEffect(fx, machine.EffectEnqueueResolver) {
+					action = Action{Kind: Resolve, Attempt: t.Attempt, Phase: machine.PhaseResolver, Reason: next.HumanReason}
 				} else {
 					action = Action{Kind: Resume, Attempt: next.Attempt, Phase: next.Phase}
 				}
@@ -740,9 +740,12 @@ func (s *Scheduler) Tick(ctx context.Context) (tickErr error) {
 			}
 			continue
 		}
-		state, _, err := machine.Step(machine.Initial(), machine.EvClaim, machine.DefaultLimits)
+		state, fx, err := machine.Step(machine.Initial(), machine.EvClaim, machine.DefaultLimits)
 		if err != nil {
 			return err
+		}
+		if !machine.HasEffect(fx, machine.EffectCreateExecutorTerminal) {
+			return errors.New("claim lacks executor terminal effect")
 		}
 		total++
 		count[t.Repo]++

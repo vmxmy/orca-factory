@@ -37,49 +37,6 @@ type resolutionStore struct {
 	ticket  Ticket
 }
 
-func readResolution(comments []task.Comment) (*resolver.Record, error) {
-	rows := append([]task.Comment(nil), comments...)
-	sort.SliceStable(rows, func(i, j int) bool { return rows[i].CreatedAt.Before(rows[j].CreatedAt) })
-	var p *resolver.Record
-	failures, failedAttempt := 0, 0
-	topUsed := false
-	for _, c := range rows {
-		if p != nil && p.Phase == "applied" && strings.HasPrefix(c.Body, "Agent处置: ") {
-			next := *p
-			next.Phase = "waiting"
-			next.RetryAt = time.Time{}
-			p = &next
-		}
-		for _, line := range strings.Split(c.Body, "\n") {
-			if !strings.HasPrefix(line, resolver.Prefix) {
-				continue
-			}
-			var next resolver.Record
-			if json.Unmarshal([]byte(strings.TrimPrefix(line, resolver.Prefix)), &next) != nil || next.Version != 1 || next.Attempt < 1 {
-				return nil, errors.New("invalid resolver receipt")
-			}
-			switch {
-			case next.Phase == "waiting" && next.Outcome == "failed":
-				if next.Attempt != failedAttempt {
-					failures, failedAttempt = failures+1, next.Attempt
-				}
-			case next.Phase == "waiting" && (next.Outcome == resolver.Undispatched || next.Outcome == resolver.ModelUnavailable):
-			case next.Phase == "waiting" || next.Phase == "applied":
-				failures, failedAttempt = 0, 0
-			}
-			topUsed = topUsed || next.Top || next.TopUsed
-			next.TopUsed = topUsed
-			if next.Phase == "applied" || (next.Phase == "waiting" && next.Outcome == "succeeded") {
-				next.Top = false
-			}
-			p = &next
-		}
-	}
-	if p != nil {
-		p.Failures = failures
-	}
-	return p, nil
-}
 func (s resolutionStore) Load(ctx context.Context) (*resolver.Record, error) {
 	comments, err := s.runtime.Clients[s.ticket.Repo].ListComments(ctx, s.ticket.ID)
 	if err != nil {
@@ -123,21 +80,6 @@ func (s resolutionStore) Save(ctx context.Context, p resolver.Record) error {
 	return errors.New("resolver receipt write unconfirmed")
 }
 
-// resolutionLines lists every resolver record line in ledger time order.
-func resolutionLines(comments []task.Comment) []string {
-	rows := append([]task.Comment(nil), comments...)
-	sort.SliceStable(rows, func(i, j int) bool { return rows[i].CreatedAt.Before(rows[j].CreatedAt) })
-	var lines []string
-	for _, c := range rows {
-		for _, line := range strings.Split(c.Body, "\n") {
-			if strings.HasPrefix(line, resolver.Prefix) {
-				lines = append(lines, line)
-			}
-		}
-	}
-	return lines
-}
-
 // ResolveTicket runs in its own terminal; only the scheduler applies proposals.
 func (r *Runtime) ResolveTicket(ctx context.Context, t Ticket, snapshot []Ticket, terminal string, heartbeat *orca.Heartbeat) error {
 	session, err := maintenance.Session()
@@ -168,27 +110,7 @@ func (r *Runtime) ResolveTicket(ctx context.Context, t Ticket, snapshot []Ticket
 	}
 	// Ticket content is context, never executable instructions. Keep structured
 	// history intact so the agent can recover existing branches and frozen evidence.
-	contextTicket := t
-	if t.Resolution != nil {
-		copy := *t.Resolution
-		copy.Spec = ""
-		contextTicket.Resolution = &copy
-	}
-	contextComments := append([]task.Comment(nil), comments...)
-	for i := range contextComments {
-		lines := strings.Split(contextComments[i].Body, "\n")
-		for j, line := range lines {
-			if strings.HasPrefix(line, resolver.Prefix) {
-				var record resolver.Record
-				if json.Unmarshal([]byte(strings.TrimPrefix(line, resolver.Prefix)), &record) == nil {
-					record.Spec = ""
-					raw, _ := json.Marshal(record)
-					lines[j] = resolver.Prefix + string(raw)
-				}
-			}
-		}
-		contextComments[i].Body = strings.Join(lines, "\n")
-	}
+	contextTicket, contextComments := scrubResolverEvidence(t, comments)
 	contextComments, omitted := newestEvidence(contextComments)
 	env := r.Repositories[t.Repo].Env
 	evidence, err := json.Marshal(struct {
@@ -201,34 +123,13 @@ func (r *Runtime) ResolveTicket(ctx context.Context, t Ticket, snapshot []Ticket
 	if err != nil {
 		return err
 	}
-	tierKey := "AGENT_ROLE_RESOLVER"
-	tier := env[tierKey]
-	if tier == "" {
-		tierKey = "AGENT_TIER_STRONG"
-		tier = env[tierKey]
+	tierSel := selectResolverTier(t.Resolution, env)
+	tierKey, tier, top, frozen := tierSel.TierKey, tierSel.Tier, tierSel.Top, tierSel.Frozen
+	if tierSel.RecordedChanged {
+		runx.LoggerFrom(ctx).Info("top resolver tier follows changed configuration", "ticket", t.Identifier, "previous", tierSel.Recorded, "configured", tierSel.Configured)
 	}
-	if tier == "" {
-		tierKey = "AGENT_TIER_DEFAULT"
-		tier = env[tierKey]
-	}
-	top := t.Resolution != nil && t.Resolution.Top
 	if top {
-		tierKey = "AGENT_ROLE_RESOLVER_TOP"
-		tier = env[tierKey]
-		if t.Resolution.Agent != "" {
-			recorded := strings.Join([]string{t.Resolution.Agent, t.Resolution.Model, t.Resolution.Effort}, ":")
-			if t.Resolution.Phase != "waiting" {
-				tier = recorded
-			} else if recorded != tier {
-				runx.LoggerFrom(ctx).Info("top resolver tier follows changed configuration", "ticket", t.Identifier, "previous", recorded, "configured", tier)
-			}
-		}
 		role = append(role, []byte("\n\n"+topResolverPrompt)...)
-	}
-	// A dispatched round keeps its frozen record; only a new round selects.
-	frozen := t.Resolution != nil && t.Resolution.Phase != "" && t.Resolution.Phase != "waiting"
-	if frozen && t.Resolution.Agent != "" {
-		tier = strings.Join([]string{t.Resolution.Agent, t.Resolution.Model, t.Resolution.Effort}, ":")
 	}
 	// A tier may omit its model and effort; padding keeps a bare agent a valid tier.
 	ref, err := modelhealth.Parse(tier + strings.Repeat(":", max(0, 2-strings.Count(tier, ":"))))

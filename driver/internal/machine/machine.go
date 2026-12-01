@@ -138,9 +138,73 @@ type State struct {
 	Paused        map[Dependency]bool
 }
 
-// Effect is a side effect the executor or scheduler must perform after a transition,
-// e.g. writing an ownership comment. Step itself never performs I/O.
-type Effect string
+// EffectKind identifies a typed side effect emitted by Step.
+type EffectKind string
+
+const (
+	EffectWriteOwnership           EffectKind = "write-ownership"
+	EffectEnqueueResolver          EffectKind = "enqueue-resolver"
+	EffectStartCorrectionSession   EffectKind = "start-coordinator-session-for-correction"
+	EffectEscalateTier             EffectKind = "escalate-tier"
+	EffectRetryAfterBackoff        EffectKind = "retry-step-after-backoff"
+	EffectCreateExecutorTerminal   EffectKind = "orca-terminal-create-executor"
+	EffectLabelAutoImplAndReadBack EffectKind = "label-auto-impl-then-read-back"
+	EffectWorkerStart              EffectKind = "worker-start-with-request-id"
+	EffectWorkerRelease            EffectKind = "worker-release"
+	EffectRunReviewer              EffectKind = "run-reviewer-with-diff-on-stdin"
+	EffectWorkerStartChild         EffectKind = "worker-start-child-task-reuse-worktree"
+	EffectOpenPR                   EffectKind = "open-pr-rest-idempotent-by-branch"
+	EffectSquashMergeReadBack      EffectKind = "squash-merge-read-back"
+	EffectIssueDone                EffectKind = "issue-done"
+	EffectLedgerAppend             EffectKind = "ledger-append"
+	EffectWorktreeRemove           EffectKind = "worktree-rm"
+)
+
+// Effect is a typed side effect the executor or scheduler must perform after a
+// transition, e.g. writing an ownership comment. Step itself never performs I/O.
+type Effect struct {
+	Kind         EffectKind
+	Owner        Owner
+	Attempt      int
+	Note         string
+	RetryAttempt int
+	// Handoff is true on EffectEnqueueResolver when escalation requires full
+	// auto-failed labeling, ledger recording, and resolver handoff.
+	Handoff bool
+}
+
+func (e Effect) String() string {
+	switch e.Kind {
+	case EffectWriteOwnership:
+		return fmt.Sprintf("write-ownership owner=%s attempt=%d note=%s", e.Owner, e.Attempt, e.Note)
+	case EffectRetryAfterBackoff:
+		return fmt.Sprintf("retry-step-after-backoff n=%d", e.RetryAttempt)
+	default:
+		return string(e.Kind)
+	}
+}
+
+// MarshalText formats Effect identically to String so structured JSON logs
+// preserve stable, human-readable effect tokens.
+func (e Effect) MarshalText() ([]byte, error) {
+	return []byte(e.String()), nil
+}
+
+// FindEffect returns the first effect with kind in fx.
+func FindEffect(fx []Effect, kind EffectKind) (Effect, bool) {
+	for _, f := range fx {
+		if f.Kind == kind {
+			return f, true
+		}
+	}
+	return Effect{}, false
+}
+
+// HasEffect reports whether fx contains at least one effect with kind.
+func HasEffect(fx []Effect, kind EffectKind) bool {
+	_, ok := FindEffect(fx, kind)
+	return ok
+}
 
 type Rejected struct{ Reason string }
 
@@ -174,34 +238,34 @@ func Step(in State, ev Event, lim Limits) (State, []Effect, error) {
 	reject := func(reason string) (State, []Effect, error) { return in, nil, Rejected{reason} }
 	own := func(o Owner, note string) {
 		s.Owner = o
-		fx = append(fx, Effect(fmt.Sprintf("write-ownership owner=%s attempt=%d note=%s", o, s.Attempt, note)))
+		fx = append(fx, Effect{Kind: EffectWriteOwnership, Owner: o, Attempt: s.Attempt, Note: note})
 	}
-	toResolver := func(reason string) {
+	toResolver := func(reason string, handoff bool) {
 		s.Phase, s.HumanReason, s.ExecAlive = PhaseResolver, reason, false
 		own(OwnerResolver, reason)
-		fx = append(fx, "enqueue-resolver")
+		fx = append(fx, Effect{Kind: EffectEnqueueResolver, Handoff: handoff})
 	}
 	correction := func(cause string) {
 		s.Corrections++
 		if s.Corrections > lim.Corrections {
-			toResolver("correction exhausted: " + cause)
+			toResolver("correction exhausted: "+cause, true)
 			return
 		}
 		s.Phase = PhaseCorrection
-		fx = append(fx, "start-coordinator-session-for-correction", "escalate-tier")
+		fx = append(fx, Effect{Kind: EffectStartCorrectionSession}, Effect{Kind: EffectEscalateTier})
 	}
 	infra := func(what string) {
 		s.Infra++
 		if s.Infra >= lim.Infra {
-			toResolver("infra budget exhausted: " + what)
+			toResolver("infra budget exhausted: "+what, true)
 			return
 		}
-		fx = append(fx, Effect(fmt.Sprintf("retry-step-after-backoff n=%d", s.Infra)))
+		fx = append(fx, Effect{Kind: EffectRetryAfterBackoff, RetryAttempt: s.Infra})
 	}
 	startExecutor := func(note string) {
 		s.Attempt++
 		s.ExecAlive = true
-		fx = append(fx, "orca-terminal-create-executor")
+		fx = append(fx, Effect{Kind: EffectCreateExecutorTerminal})
 		own(OwnerExecutor, note)
 	}
 
@@ -223,10 +287,10 @@ func Step(in State, ev Event, lim Limits) (State, []Effect, error) {
 		case s.Paused[DepCodex]:
 			return reject("Codex 暂停中")
 		}
-		fx = append(fx, "label-auto-impl-then-read-back")
+		fx = append(fx, Effect{Kind: EffectLabelAutoImplAndReadBack})
 		startExecutor("claim")
 		s.Phase, s.WorkerResult = PhaseWorker, false
-		fx = append(fx, "worker-start-with-request-id")
+		fx = append(fx, Effect{Kind: EffectWorkerStart})
 	case EvWorkerOK:
 		if s.Phase != PhaseWorker || s.WorkerResult {
 			return reject("worker 不在运行或已回报")
@@ -234,7 +298,7 @@ func Step(in State, ev Event, lim Limits) (State, []Effect, error) {
 		s.WorkerResult = true
 		if s.ExecAlive {
 			s.Phase = PhaseBranchCheck
-			fx = append(fx, "worker-release")
+			fx = append(fx, Effect{Kind: EffectWorkerRelease})
 		}
 	case EvWorkerFail:
 		if s.Phase != PhaseWorker || !s.ExecAlive {
@@ -245,7 +309,7 @@ func Step(in State, ev Event, lim Limits) (State, []Effect, error) {
 		if s.Phase != PhaseWorker || !s.ExecAlive {
 			return reject("没有在运行且有人接收的 worker")
 		}
-		toResolver("worker reported files outside SCOPE")
+		toResolver("worker reported files outside SCOPE", true)
 	case EvWorkerUnstarted:
 		if s.Phase != PhaseWorker || !s.ExecAlive {
 			return reject("没有在运行且有人接收的 worker")
@@ -253,14 +317,14 @@ func Step(in State, ev Event, lim Limits) (State, []Effect, error) {
 		infra("worker turn did not start")
 		if s.Phase == PhaseWorker {
 			s.Phase = PhaseCorrection
-			fx = append(fx, "start-coordinator-session-for-correction")
+			fx = append(fx, Effect{Kind: EffectStartCorrectionSession})
 		}
 	case EvWorkerModelUnavailable, EvWorkerScopeExtended:
 		if s.Phase != PhaseWorker || !s.ExecAlive {
 			return reject("没有在运行且有人接收的 worker")
 		}
 		s.Phase = PhaseCorrection
-		fx = append(fx, "start-coordinator-session-for-correction")
+		fx = append(fx, Effect{Kind: EffectStartCorrectionSession})
 	case EvWorkerStall:
 		if s.Phase != PhaseWorker || !s.ExecAlive {
 			return reject("没有在运行的 worker")
@@ -273,14 +337,14 @@ func Step(in State, ev Event, lim Limits) (State, []Effect, error) {
 			return reject("没有在运行的 worker")
 		}
 		if !s.frozen() {
-			toResolver("worker overran: no worker_done within run limit")
+			toResolver("worker overran: no worker_done within run limit", true)
 		}
 	case EvBranchOK, EvBranchNo:
 		if s.Phase != PhaseBranchCheck {
 			return reject("不在分支检查")
 		}
 		if ev == EvBranchNo {
-			toResolver("worker reported success but branch did not advance")
+			toResolver("worker reported success but branch did not advance", false)
 		} else {
 			s.Phase = PhaseGate
 		}
@@ -292,7 +356,7 @@ func Step(in State, ev Event, lim Limits) (State, []Effect, error) {
 			correction("gate red")
 		} else {
 			s.Phase = PhaseReview
-			fx = append(fx, "run-reviewer-with-diff-on-stdin")
+			fx = append(fx, Effect{Kind: EffectRunReviewer})
 		}
 	case EvReviewGreen, EvReviewRed, EvReviewEmpty:
 		if s.Phase != PhaseReview {
@@ -317,7 +381,7 @@ func Step(in State, ev Event, lim Limits) (State, []Effect, error) {
 			return reject("Claude 暂停中")
 		}
 		if ev == EvCorrectionStalled && s.Corrections >= stallMinCorrections {
-			toResolver("correction stalled: no progress across failures")
+			toResolver("correction stalled: no progress across failures", true)
 			break
 		}
 		if ev != EvSessionOK {
@@ -328,7 +392,7 @@ func Step(in State, ev Event, lim Limits) (State, []Effect, error) {
 			return reject("Codex 暂停中")
 		}
 		s.Phase, s.WorkerResult = PhaseWorker, false
-		fx = append(fx, "worker-start-child-task-reuse-worktree")
+		fx = append(fx, Effect{Kind: EffectWorkerStartChild})
 	case EvOpenPR:
 		if s.Phase != PhaseOpenPR {
 			return reject("不在开 PR")
@@ -336,10 +400,10 @@ func Step(in State, ev Event, lim Limits) (State, []Effect, error) {
 		if s.Paused[DepGitHub] {
 			return reject("GitHub 暂停中")
 		}
-		fx = append(fx, "open-pr-rest-idempotent-by-branch")
+		fx = append(fx, Effect{Kind: EffectOpenPR})
 		s.ExecAlive = false
 		if s.ManualGlob {
-			toResolver("approval required by repository policy")
+			toResolver("approval required by repository policy", false)
 		} else {
 			s.Phase = PhaseMergeQueue
 			own(OwnerMerge, "handoff")
@@ -352,7 +416,12 @@ func Step(in State, ev Event, lim Limits) (State, []Effect, error) {
 			return reject("GitHub 暂停中")
 		}
 		s.Phase, s.Owner = PhaseMerged, OwnerNone
-		fx = append(fx, "squash-merge-read-back", "issue-done", "ledger-append", "worktree-rm")
+		fx = append(fx,
+			Effect{Kind: EffectSquashMergeReadBack},
+			Effect{Kind: EffectIssueDone},
+			Effect{Kind: EffectLedgerAppend},
+			Effect{Kind: EffectWorktreeRemove},
+		)
 	case EvConflict:
 		if s.Phase != PhaseMergeQueue {
 			return reject("不在合并通道")
@@ -379,7 +448,7 @@ func Step(in State, ev Event, lim Limits) (State, []Effect, error) {
 		}
 		s.ExecFailures++
 		if s.ExecFailures >= lim.ExecFailures {
-			toResolver("executor failed twice")
+			toResolver("executor failed twice", true)
 			break
 		}
 		startExecutor("resume")

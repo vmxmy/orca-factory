@@ -117,12 +117,12 @@ func (e *Executor) retryRead(ctx context.Context, t Ticket, result *Result, step
 		if stop := dependencyStop(ctx, err); stop != nil {
 			return stop
 		}
-		next, _, stepErr := e.step(result.State, machine.EvInfraFailure)
+		next, fx, stepErr := e.step(result.State, machine.EvInfraFailure)
 		if stepErr != nil {
 			return stepErr
 		}
 
-		if next.Owner == machine.OwnerResolver {
+		if eff, ok := machine.FindEffect(fx, machine.EffectEnqueueResolver); ok && eff.Handoff {
 			next.HumanReason = "infra budget exhausted: " + step
 			result.State = next
 			if err := e.handoff(ctx, t, next, step, result.RunID, nil); err != nil {
@@ -131,8 +131,10 @@ func (e *Executor) retryRead(ctx context.Context, t Ticket, result *Result, step
 			return errBudgetExhausted
 		}
 		result.State = next
-		if err := e.backoff(ctx, next.Infra); err != nil {
-			return err
+		if eff, ok := machine.FindEffect(fx, machine.EffectRetryAfterBackoff); ok {
+			if err := e.backoff(ctx, eff.RetryAttempt); err != nil {
+				return err
+			}
 		}
 	}
 }

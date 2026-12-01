@@ -3,7 +3,6 @@ package machine
 import (
 	"errors"
 	"reflect"
-	"slices"
 	"testing"
 )
 
@@ -165,7 +164,7 @@ func TestScopeExtendedDoesNotChargeCorrection(t *testing.T) {
 			if err != nil {
 				t.Fatalf("prior %d extension %d: %v", prior, i, err)
 			}
-			if next.Corrections != prior || next.Phase != PhaseCorrection || !slices.Contains(effects, "start-coordinator-session-for-correction") || slices.Contains(effects, "escalate-tier") {
+			if next.Corrections != prior || next.Phase != PhaseCorrection || !HasEffect(effects, EffectStartCorrectionSession) || HasEffect(effects, EffectEscalateTier) {
 				t.Fatalf("prior %d extension %d: corrections=%d phase=%q effects=%v", prior, i, next.Corrections, next.Phase, effects)
 			}
 			if state, _, err = Step(next, EvSessionOK, DefaultLimits); err != nil {

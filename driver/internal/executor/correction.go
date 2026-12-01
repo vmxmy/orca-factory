@@ -286,7 +286,7 @@ func (e *Executor) correct(ctx context.Context, c Config, t Ticket, result *Resu
 			}
 		}
 		err = transition(machine.EvSessionOK, func(fx []machine.Effect) error {
-			if !hasEffect(fx, "worker-start-child-task-reuse-worktree") {
+			if !machine.HasEffect(fx, machine.EffectWorkerStartChild) {
 				return errors.New("missing correction worker effect")
 			}
 			cp.Corrections = result.State.Corrections
