@@ -541,16 +541,11 @@ var bareApprovalWords = []string{"放行", "批准", "同意", "通过", "同意
 
 // bareApproval reports whether an approver's thread reply is a bare
 // approval word in a submitted thread, returning that thread's session.
-// Only the message's real mentions are removed; "@" text without one stays.
+// Only this bot's @ is removed (promptText); any other @ text stays, so such
+// a reply is not a bare approval.
 func (g *Gateway) bareApproval(m *im.EventMessage, sender string) (Session, bool, error) {
 	thread := value(m.RootId)
-	text := promptText(m)
-	for _, mention := range m.Mentions {
-		if mention != nil && value(mention.Key) != "" && value(mention.MentionedType) != "bot" && value(mention.Name) != "" {
-			text = strings.ReplaceAll(text, "@"+value(mention.Name), "")
-		}
-	}
-	text = strings.TrimRight(strings.TrimSpace(text), bareApprovalTrailer)
+	text := strings.TrimRight(strings.TrimSpace(promptText(m)), bareApprovalTrailer)
 	if value(m.ThreadId) == "" || !threadRoot.MatchString(thread) || !slices.Contains(g.approvers, sender) || !slices.Contains(bareApprovalWords, text) {
 		return Session{}, false, nil
 	}
