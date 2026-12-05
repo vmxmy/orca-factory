@@ -460,9 +460,12 @@ func intakeMarker(description string) (thread, key string, ok bool) {
 	return "", "", false
 }
 
-func submittedReply(tasks []string, approvers []string) string {
+func submittedReply(tasks, held, approvers []string) string {
 	var b strings.Builder
 	b.WriteString("已提交，待审批人放行：\n" + strings.Join(tasks, "\n"))
+	if len(held) > 0 {
+		b.WriteString("\n\n未放行：\n" + strings.Join(held, "\n"))
+	}
 	if len(approvers) > 0 {
 		b.WriteString("\n请审批：")
 		for _, a := range approvers {
@@ -480,10 +483,14 @@ func (g *Gateway) confirm(ctx context.Context, id, thread, path string, session 
 	if sender != session.Requester {
 		return g.reply(ctx, id, requesterOnlyReply)
 	}
+	p := g.project(session.Project)
+	selfApprover := slices.Contains(g.approvers, sender) && p.Ledger != nil
+	if session.State == Submitted && selfApprover {
+		return g.reply(ctx, id, g.selfRelease(ctx, p, sender, session.Submitted))
+	}
 	if session.State == Submitted {
 		return g.reply(ctx, id, "本话题已提交：\n"+strings.Join(session.Submitted, "\n"))
 	}
-	p := g.project(session.Project)
 	if session.State != AwaitingConfirm || len(session.Draft) == 0 || p.Ledger == nil {
 		return g.reply(ctx, id, noDraftReply)
 	}
@@ -500,7 +507,55 @@ func (g *Gateway) confirm(ctx context.Context, id, thread, path string, session 
 	if err := writeJSON(path, session); err != nil {
 		return err
 	}
-	return g.reply(ctx, id, submittedReply(session.Submitted, g.approvers))
+	if selfApprover {
+		return g.reply(ctx, id, g.selfRelease(ctx, p, sender, session.Submitted))
+	}
+	return g.reply(ctx, id, submittedReply(session.Submitted, nil, g.approvers))
+}
+
+// selfRelease applies a requester-approver's confirm as “批准” to each
+// submitted line's ticket under the approval rules, and returns the reply.
+// Already released tickets and recorded events are skipped, so a repeated
+// confirm only fills in what a crash left out.
+func (g *Gateway) selfRelease(ctx context.Context, p Project, requester string, submitted []string) string {
+	var held []string
+	for _, line := range submitted {
+		ticket, _, _ := strings.Cut(line, " ")
+		if reason := g.releaseTicket(ctx, p, requester, ticket); reason != "" {
+			held = append(held, reason)
+		}
+	}
+	if len(held) == 0 {
+		return "已提交并放行（需求人即审批人）：\n" + strings.Join(submitted, "\n")
+	}
+	return submittedReply(submitted, held, g.approvers)
+}
+
+// releaseTicket returns why ticket stays unreleased, or "" once released.
+func (g *Gateway) releaseTicket(ctx context.Context, p Project, requester, ticket string) string {
+	unlock := g.lockThread("review/" + ticket)
+	defer unlock()
+	prefix, _, _ := strings.Cut(ticket, "-")
+	r := newReview("批准", prefix, ticket, "")
+	t, err := p.Ledger.Read(ctx, ticket)
+	if err == nil {
+		refusal, done := r.check(t, p)
+		if done {
+			return ""
+		}
+		if refusal == lane3Reply {
+			return ticket + " " + refusal
+		}
+		if refusal != "" {
+			return refusal
+		}
+		err = g.applyReview(ctx, p.Ledger, t.Metadata.ID, requester, r)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "intake self release %s failed: %v\n", ticket, err)
+		return ticket + " 放行失败，重发“确认提交”重试"
+	}
+	return ""
 }
 
 // reviewDraft validates a draft in the Agent's answer, giving the Agent up

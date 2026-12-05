@@ -401,3 +401,44 @@ func TestDraftRejectsSmuggledFieldLines(t *testing.T) {
 		t.Fatalf("plain multi-line text refused: problems=%q", problems)
 	}
 }
+
+// TestConfirmReleasesWhenRequesterIsApprover covers OF-720: a requester who
+// is also an approver releases each ticket on “确认提交” under the approval
+// rules, once, while lane 3 stays unreleased and still asks the approvers.
+func TestConfirmReleasesWhenRequesterIsApprover(t *testing.T) {
+	h := newSubmitHarness(t, existingLedger(), draftReply(draftTicket("", "driver/internal/intake/*", "OF-12")))
+	h.g.approvers = []string{"ou_REDACTED", "ou_APPROVER1"}
+	approvals := func(id string) int {
+		n := 0
+		for _, e := range h.ledger.events[id] {
+			if strings.HasPrefix(e, "批准：ou_REDACTED ") {
+				n++
+			}
+		}
+		return n
+	}
+
+	h.open(t, "om_self1", "网关要能提交需求")
+	h.say(t, "om_self1", "om_self_confirm1", "ou_REDACTED", "确认提交")
+	if len(h.ledger.updates) != 1 || h.ledger.updates[0].add != readyForAgent || approvals("canon-1") != 1 {
+		t.Fatalf("updates=%+v events=%v", h.ledger.updates, h.ledger.events)
+	}
+	if done := h.lastReply(t); !strings.Contains(done, "已提交并放行") || !strings.Contains(done, "OF-101") || strings.Contains(done, "<at user_id=") {
+		t.Fatalf("reply=%q", done)
+	}
+
+	h.say(t, "om_self1", "om_self_confirm2", "ou_REDACTED", "确认提交")
+	if len(h.ledger.creates) != 1 || len(h.ledger.updates) != 1 || approvals("canon-1") != 1 {
+		t.Fatalf("repeat: creates=%d updates=%+v events=%v", len(h.ledger.creates), h.ledger.updates, h.ledger.events)
+	}
+
+	h.answers = append(h.answers, draftReply(draftTicket("", ".env.example")))
+	h.open(t, "om_self2", "改环境变量样例")
+	h.say(t, "om_self2", "om_self_confirm3", "ou_REDACTED", "确认提交")
+	if len(h.ledger.creates) != 2 || slices.ContainsFunc(h.ledger.updates, func(u ledgerUpdate) bool { return u.id == "canon-2" }) {
+		t.Fatalf("lane 3: creates=%d updates=%+v", len(h.ledger.creates), h.ledger.updates)
+	}
+	if done := h.lastReply(t); !strings.Contains(done, lane3Reply) || !strings.Contains(done, `<at user_id="ou_APPROVER1"></at>`) {
+		t.Fatalf("lane 3 reply=%q", done)
+	}
+}
