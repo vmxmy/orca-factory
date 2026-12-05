@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/vmxmy/orca-factory/driver/internal/feishu"
 	"github.com/vmxmy/orca-factory/driver/internal/issues"
 	"github.com/vmxmy/orca-factory/driver/internal/merge"
 	"github.com/vmxmy/orca-factory/driver/internal/task"
@@ -499,6 +500,7 @@ func (g *Gateway) confirm(ctx context.Context, id, thread, path string, session 
 		fmt.Fprintf(os.Stderr, "intake submit failed for thread %s: %v\n", thread, err)
 		return g.reply(ctx, id, failedReply)
 	}
+	pending := session.Draft
 	session.Submitted = make([]string, 0, len(tasks))
 	for _, t := range tasks {
 		session.Submitted = append(session.Submitted, fmt.Sprintf("%s %s %s", t.Metadata.Identifier, t.Title, t.URL))
@@ -510,7 +512,26 @@ func (g *Gateway) confirm(ctx context.Context, id, thread, path string, session 
 	if selfApprover {
 		return g.reply(ctx, id, g.selfRelease(ctx, p, sender, session.Submitted))
 	}
-	return g.reply(ctx, id, submittedReply(session.Submitted, nil, g.approvers))
+	if err := g.reply(ctx, id, submittedReply(session.Submitted, nil, g.approvers)+"\n审批人可点卡片「批准放行」，或发：批准 <票号>"); err != nil {
+		return err
+	}
+	g.sendApprovalCards(ctx, id, tasks, pending)
+	return nil
+}
+
+// sendApprovalCards replies one approval card per submitted ticket below
+// lane 3. tasks and pending are in the same order. A failed card is logged;
+// the text reply already names the tickets and the commands.
+func (g *Gateway) sendApprovalCards(ctx context.Context, id string, tasks []issues.Task, pending []PendingTicket) {
+	for i, t := range tasks {
+		if pending[i].Lane == 3 {
+			continue
+		}
+		card := feishu.IntakeCard{Ticket: t.Metadata.Identifier, Title: t.Title, URL: t.URL, Lane: pending[i].Lane, ScopeFiles: len(strings.Fields(pending[i].Scope)), Approvers: g.approvers}
+		if err := g.replyCard(ctx, id, card.JSON()); err != nil {
+			fmt.Fprintf(os.Stderr, "intake approval card %s failed: %v\n", t.Metadata.Identifier, err)
+		}
+	}
 }
 
 // selfRelease applies a requester-approver's confirm as “批准” to each

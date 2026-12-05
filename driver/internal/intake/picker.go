@@ -38,9 +38,13 @@ func toast(kind, content string) *callback.CardActionTriggerResponse {
 // requester's pick once the thread already has a project, it also returns
 // the work the caller runs after responding: settlePick. An onboard button
 // press (OF-50) goes to handleOnboardAction instead, and an enable button
-// press (OF-54) goes to handleEnableAction, and a human-ticket card press
-// (OF-354) goes to handleHumanAction.
+// press (OF-54) goes to handleEnableAction, a human-ticket card press
+// (OF-354) goes to handleHumanAction, and an intake approval card press
+// (OF-721) goes to handleIntakeAction.
 func (g *Gateway) HandleCardAction(event *callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, func(context.Context) error) {
+	if isIntakeAction(event) {
+		return g.handleIntakeAction(event)
+	}
 	if isHumanAction(event) {
 		return g.handleHumanAction(event)
 	}

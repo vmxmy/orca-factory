@@ -306,6 +306,11 @@ func TestHumanTicketScope(t *testing.T) {
 // dispatcher with the fields a test varies.
 func pressHumanCard(t *testing.T, h *submitHarness, operator, verb, attempt, note string) (*callback.Toast, func(context.Context) error) {
 	t.Helper()
+	return pressCard(t, h, operator, note, map[string]any{"action": "human_review", "verb": verb, "attempt": attempt, "ticket": "OF-12"})
+}
+
+func pressCard(t *testing.T, h *submitHarness, operator, note string, value map[string]any) (*callback.Toast, func(context.Context) error) {
+	t.Helper()
 	raw, err := os.ReadFile("../../testdata/recorded/feishu/bot-event-card-action-human-review.json")
 	if err != nil {
 		t.Fatal(err)
@@ -318,8 +323,7 @@ func pressHumanCard(t *testing.T, h *submitHarness, operator, verb, attempt, not
 	event["operator"].(map[string]any)["open_id"] = operator
 	action := event["action"].(map[string]any)
 	action["form_value"] = map[string]any{"note": note}
-	value := action["value"].(map[string]any)
-	value["verb"], value["attempt"], value["ticket"] = verb, attempt, "OF-12"
+	action["value"] = value
 	if raw, err = json.Marshal(payload); err != nil {
 		t.Fatal(err)
 	}
@@ -449,6 +453,93 @@ func TestHumanTicketCard(t *testing.T) {
 			t.Fatalf("events=%q updates=%q replies=%q", h.ledger.events, *updates, h.replies)
 		}
 	})
+}
+
+// TestIntakeApprovalCard covers OF-721: a submitted ticket below lane 3 gets
+// an approval card whose buttons write the same events as the text commands,
+// only for approvers, once.
+func TestIntakeApprovalCard(t *testing.T) {
+	press := func(h *submitHarness, operator, verb, note string) (*callback.Toast, func(context.Context) error) {
+		return pressCard(t, h, operator, note, map[string]any{"action": "intake_review", "verb": verb, "ticket": "OF-101"})
+	}
+	settled := func(h *submitHarness) *[]string {
+		var updates []string
+		h.g.updateCard = func(_ context.Context, id, card string) error {
+			if id != "om_REDACTED_CARD" {
+				t.Errorf("updated %s", id)
+			}
+			updates = append(updates, card)
+			return nil
+		}
+		return &updates
+	}
+
+	const thread = "om_card1"
+	h := submitted(t, thread, "driver/internal/intake/*")
+	if len(h.cards) != 1 {
+		t.Fatalf("cards=%q", h.cards)
+	}
+	card := strings.NewReplacer(`\u003c`, "<", `\u003e`, ">").Replace(h.cards[0])
+	for _, want := range []string{"待审批 OF-101", "批准放行", "驳回", "intake_review", "<at id=ou_APPROVER1></at>"} {
+		if !strings.Contains(card, want) {
+			t.Fatalf("card lacks %q: %s", want, h.cards[0])
+		}
+	}
+	updates := settled(h)
+
+	toast, begin := press(h, "ou_MEMBER", "批准", "")
+	if toast.Type != "error" || begin != nil {
+		t.Fatalf("member toast=%+v deferred=%v", toast, begin != nil)
+	}
+	h.noWrites(t, "member press")
+
+	toast, begin = press(h, "ou_APPROVER1", "批准", "")
+	if toast.Type != "success" || len(h.ledger.events["canon-1"]) != 0 {
+		t.Fatalf("toast=%+v events=%q", toast, h.ledger.events)
+	}
+	run(t, begin)
+	labels := h.ledger.tasks[1].Labels.Nodes
+	if !slices.ContainsFunc(labels, func(l task.NamedID) bool { return l.Name == readyLabel }) {
+		t.Fatalf("labels=%+v", labels)
+	}
+	events := h.ledger.events["canon-1"]
+	if len(events) != 1 || !strings.HasPrefix(events[0], "批准：ou_APPROVER1 ") {
+		t.Fatalf("events=%q", events)
+	}
+	if got := h.replyTo(t, thread); !strings.Contains(got, `<at user_id="ou_REDACTED"></at>`) {
+		t.Fatalf("requester notice=%q", got)
+	}
+	if len(*updates) != 1 || !strings.Contains((*updates)[0], "已批准") || strings.Contains((*updates)[0], "intake_review") {
+		t.Fatalf("updates=%q", *updates)
+	}
+
+	_, begin = press(h, "ou_APPROVER2", "批准", "")
+	run(t, begin)
+	if len(h.ledger.events["canon-1"]) != 1 {
+		t.Fatalf("repeat press wrote: %q", h.ledger.events["canon-1"])
+	}
+
+	r := submitted(t, "om_card2", "driver/*")
+	rejected := settled(r)
+	if toast, begin := press(r, "ou_APPROVER1", "驳回", " "); toast.Type != "error" || begin != nil {
+		t.Fatalf("reject without reason toast=%+v", toast)
+	}
+	if toast, begin := press(r, "ou_APPROVER1", "批准", "说明"); toast.Type != "error" || begin != nil {
+		t.Fatalf("approve with reason toast=%+v", toast)
+	}
+	r.noWrites(t, "refused presses")
+	_, begin = press(r, "ou_APPROVER1", "驳回", "范围太大")
+	run(t, begin)
+	if events := r.ledger.events["canon-1"]; r.ledger.tasks[1].Metadata.State != "Canceled" || len(events) != 1 || !strings.Contains(events[0], "范围太大") {
+		t.Fatalf("state=%s events=%q", r.ledger.tasks[1].Metadata.State, events)
+	}
+	if len(*rejected) != 1 || !strings.Contains((*rejected)[0], `"template":"grey"`) {
+		t.Fatalf("rejected=%q", *rejected)
+	}
+
+	if lane3 := submitted(t, "om_card3", ".env.example"); len(lane3.cards) != 0 {
+		t.Fatalf("lane 3 cards=%q", lane3.cards)
+	}
 }
 
 func TestHumanTicketReleaseRefusals(t *testing.T) {
