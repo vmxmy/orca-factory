@@ -522,42 +522,37 @@ func (g *Gateway) confirm(ctx context.Context, id, thread, path string, session 
 	return err
 }
 
-// sendApprovalCards replies an approval card for each submitted line whose
-// ticket the ledger still shows releasable; a released, refused or lane-3
-// ticket gets none. A failed card is logged; the text reply names the
-// commands.
+// sendApprovalCards replies an approval card for each submitted line's
+// ticket. A failed card is logged; the text reply names the commands.
 func (g *Gateway) sendApprovalCards(ctx context.Context, id string, p Project, submitted []string) {
 	if p.Ledger == nil {
 		return
 	}
 	for _, line := range submitted {
 		ticket, _, _ := strings.Cut(line, " ")
-		card, ok := g.approvalCard(ctx, p, ticket)
-		if !ok {
-			continue
-		}
-		if err := g.replyCard(ctx, id, card); err != nil {
-			fmt.Fprintf(os.Stderr, "intake approval card %s failed: %v\n", ticket, err)
-		}
+		g.sendApprovalCard(ctx, id, p, ticket)
 	}
 }
 
-// approvalCard renders ticket's card when review.check lets 批准 apply now,
-// with the lane and SCOPE file count from the current checkout.
-func (g *Gateway) approvalCard(ctx context.Context, p Project, ticket string) (string, bool) {
+// sendApprovalCard holds the review lock from reading ticket to sending its
+// card, so an approval cannot land in between; the card's lane comes from
+// this one checkout scan, and a lane-3 ticket gets no card.
+func (g *Gateway) sendApprovalCard(ctx context.Context, id string, p Project, ticket string) {
+	unlock := g.lockThread("review/" + ticket)
+	defer unlock()
 	prefix, _, _ := strings.Cut(ticket, "-")
 	t, err := p.Ledger.Read(ctx, ticket)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "intake approval card %s read failed: %v\n", ticket, err)
-		return "", false
+		return
 	}
 	if refusal, done := newReview("批准", prefix, ticket, "").check(t, p); done || refusal != "" {
-		return "", false
+		return
 	}
 	files, err := checkoutFiles(p.Checkout)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "intake approval card %s checkout failed: %v\n", ticket, err)
-		return "", false
+		return
 	}
 	scope := faceScope(t.Description)
 	matched := 0
@@ -567,7 +562,13 @@ func (g *Gateway) approvalCard(ctx context.Context, p Project, ticket string) (s
 		}
 	}
 	lane := predictLane(files, scope, strings.Fields(p.Lane2Globs), strings.Fields(p.Lane3Globs))
-	return feishu.IntakeCard{Ticket: ticket, Title: t.Title, URL: t.URL, Lane: lane, ScopeFiles: matched, Approvers: g.approvers}.JSON(), true
+	if lane == 3 {
+		return
+	}
+	card := feishu.IntakeCard{Ticket: ticket, Title: t.Title, URL: t.URL, Lane: lane, ScopeFiles: matched, Approvers: g.approvers}.JSON()
+	if err := g.replyCard(ctx, id, card); err != nil {
+		fmt.Fprintf(os.Stderr, "intake approval card %s failed: %v\n", ticket, err)
+	}
 }
 
 // selfRelease applies a requester-approver's confirm as “批准” to each
