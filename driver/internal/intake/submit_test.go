@@ -441,4 +441,18 @@ func TestConfirmReleasesWhenRequesterIsApprover(t *testing.T) {
 	if done := h.lastReply(t); !strings.Contains(done, lane3Reply) || !strings.Contains(done, `<at user_id="ou_APPROVER1"></at>`) {
 		t.Fatalf("lane 3 reply=%q", done)
 	}
+
+	noLedger := h.g.projects[0]
+	noLedger.Ledger = nil
+	if err := h.g.SetProjects([]Project{noLedger}); err != nil {
+		t.Fatal(err)
+	}
+	updates := len(h.ledger.updates)
+	h.say(t, "om_self1", "om_self_confirm4", "ou_REDACTED", "确认提交")
+	if len(h.ledger.creates) != 2 || len(h.ledger.updates) != updates {
+		t.Fatalf("no ledger: creates=%d updates=%+v", len(h.ledger.creates), h.ledger.updates)
+	}
+	if done := h.lastReply(t); !strings.Contains(done, "OF-101 放行失败，重发“确认提交”重试") || !strings.Contains(done, `<at user_id="ou_APPROVER1"></at>`) || strings.Contains(done, "本话题已提交") {
+		t.Fatalf("no ledger reply=%q", done)
+	}
 }

@@ -484,7 +484,7 @@ func (g *Gateway) confirm(ctx context.Context, id, thread, path string, session 
 		return g.reply(ctx, id, requesterOnlyReply)
 	}
 	p := g.project(session.Project)
-	selfApprover := slices.Contains(g.approvers, sender) && p.Ledger != nil
+	selfApprover := slices.Contains(g.approvers, sender)
 	if session.State == Submitted && selfApprover {
 		return g.reply(ctx, id, g.selfRelease(ctx, p, sender, session.Submitted))
 	}
@@ -533,6 +533,10 @@ func (g *Gateway) selfRelease(ctx context.Context, p Project, requester string, 
 
 // releaseTicket returns why ticket stays unreleased, or "" once released.
 func (g *Gateway) releaseTicket(ctx context.Context, p Project, requester, ticket string) string {
+	if p.Ledger == nil {
+		fmt.Fprintf(os.Stderr, "intake self release %s failed: project %s has no ledger\n", ticket, p.Prefix)
+		return ticket + " 放行失败，重发“确认提交”重试"
+	}
 	unlock := g.lockThread("review/" + ticket)
 	defer unlock()
 	prefix, _, _ := strings.Cut(ticket, "-")
