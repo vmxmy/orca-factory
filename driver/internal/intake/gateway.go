@@ -278,6 +278,12 @@ func (g *Gateway) Handle(ctx context.Context, event *im.P2MessageReceiveV1) erro
 	if r, ok := parseReview(promptText(m)); ok {
 		return g.handleReview(ctx, id, sender, r)
 	}
+	if session, bare, err := g.bareApproval(m, sender); err != nil || bare {
+		if err != nil {
+			return err
+		}
+		return g.remindApproval(ctx, id, session)
+	}
 	// reply_in_thread on the received message creates a thread for a new message
 	// and preserves the existing thread_id for a reply.
 	if !slices.Contains(g.users, sender) {
@@ -356,6 +362,16 @@ func (g *Gateway) handleUnmentioned(ctx context.Context, m *im.EventMessage, id,
 		}
 		return g.handleReview(ctx, id, sender, r)
 	}
+	session, bare, err := g.bareApproval(m, sender)
+	if err != nil {
+		return err
+	}
+	if bare {
+		if first, err := g.claim(ctx, id); err != nil || !first {
+			return err
+		}
+		return g.remindApproval(ctx, id, session)
+	}
 	if !slices.Contains(g.users, sender) {
 		return nil
 	}
@@ -422,6 +438,9 @@ func (g *Gateway) respond(ctx context.Context, id, thread, path string, session 
 		}
 	}
 	turnPrompt := label + " " + prompt
+	if session.State == Submitted {
+		turnPrompt = submittedStatus(session.Submitted) + "\n" + turnPrompt
+	}
 	callResume := resume && session.PendingSummary == ""
 	if session.PendingSummary != "" {
 		turnPrompt = session.PendingSummary + "\n\n" + turnPrompt

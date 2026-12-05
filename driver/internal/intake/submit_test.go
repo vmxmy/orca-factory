@@ -461,3 +461,47 @@ func TestConfirmReleasesWhenRequesterIsApprover(t *testing.T) {
 		t.Fatalf("no ledger reply=%q", done)
 	}
 }
+
+// TestSubmittedThreadBareApproval covers OF-722: in a submitted thread an
+// approver's bare “放行” resends the approval card without writing the
+// ledger, while the Agent sees that the thread is already submitted.
+func TestSubmittedThreadBareApproval(t *testing.T) {
+	h := newSubmitHarness(t, existingLedger(), draftReply(draftTicket("", "driver/internal/intake/*", "OF-12")), "好的")
+	h.open(t, "om_bare1", "网关要能提交需求")
+	h.say(t, "om_bare1", "om_bare_confirm", "ou_REDACTED", "确认提交")
+	if len(h.ledger.creates) != 1 || len(h.cards) != 1 {
+		t.Fatalf("creates=%d cards=%d", len(h.ledger.creates), len(h.cards))
+	}
+	turns, events, updates := len(h.turns), len(h.ledger.events["canon-1"]), len(h.ledger.updates)
+
+	h.say(t, "om_bare1", "om_bare_a1", "ou_APPROVER1", "放行。")
+	if len(h.turns) != turns || len(h.cards) != 2 || !strings.Contains(h.cards[1], "待审批 OF-101") {
+		t.Fatalf("turns=%d cards=%q", len(h.turns), h.cards)
+	}
+	if reply := h.lastReply(t); !strings.Contains(reply, "批准 OF-101") {
+		t.Fatalf("reply=%q", reply)
+	}
+	if len(h.ledger.events["canon-1"]) != events || len(h.ledger.updates) != updates {
+		t.Fatalf("ledger written: events=%v updates=%+v", h.ledger.events, h.ledger.updates)
+	}
+
+	h.say(t, "om_bare1", "om_bare_r1", "ou_REDACTED", "放行")
+	if len(h.turns) != turns+1 || !strings.Contains(h.turns[turns].Prompt, "[网关] 本话题已提交") || !strings.Contains(h.turns[turns].Prompt, "OF-101") {
+		t.Fatalf("turns=%+v", h.turns)
+	}
+
+	h.say(t, "om_bare1", "om_bare_a2", "ou_APPROVER1", "批准 OF-101")
+	h.say(t, "om_bare1", "om_bare_a3", "ou_APPROVER1", "同意")
+	if reply := h.lastReply(t); !strings.Contains(reply, "OF-101 已放行") || len(h.cards) != 2 {
+		t.Fatalf("reply=%q cards=%d", reply, len(h.cards))
+	}
+
+	h.answers = append(h.answers, draftReply(draftTicket("", "driver/internal/intake/*")), "收到")
+	h.g.users = append(slices.Clone(h.g.users), "ou_APPROVER1")
+	h.open(t, "om_bare2", "再提一个需求")
+	turns = len(h.turns)
+	h.say(t, "om_bare2", "om_bare_a4", "ou_APPROVER1", "放行")
+	if len(h.turns) != turns+1 || strings.Contains(h.turns[turns].Prompt, "本话题已提交") {
+		t.Fatalf("pending turns=%+v", h.turns)
+	}
+}

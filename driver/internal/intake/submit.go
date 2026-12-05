@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	im "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 	"github.com/vmxmy/orca-factory/driver/internal/feishu"
 	"github.com/vmxmy/orca-factory/driver/internal/issues"
 	"github.com/vmxmy/orca-factory/driver/internal/merge"
@@ -532,6 +533,72 @@ func (g *Gateway) sendApprovalCards(ctx context.Context, id string, p Project, s
 		ticket, _, _ := strings.Cut(line, " ")
 		g.sendApprovalCard(ctx, id, p, ticket)
 	}
+}
+
+const bareApprovalTrailer = "。！!~～"
+
+var (
+	bareApprovalWords = []string{"放行", "批准", "同意", "通过", "同意放行", "批准放行", "可以放行"}
+	mentionText       = regexp.MustCompile(`@\S*`)
+)
+
+// bareApproval reports whether an approver's thread reply is a bare
+// approval word in a submitted thread, returning that thread's session.
+func (g *Gateway) bareApproval(m *im.EventMessage, sender string) (Session, bool, error) {
+	thread := value(m.RootId)
+	text := strings.TrimRight(strings.TrimSpace(mentionText.ReplaceAllString(promptText(m), "")), bareApprovalTrailer)
+	if value(m.ThreadId) == "" || !threadRoot.MatchString(thread) || !slices.Contains(g.approvers, sender) || !slices.Contains(bareApprovalWords, text) {
+		return Session{}, false, nil
+	}
+	session, resume, err := readSession(filepath.Join(g.dir, thread+".json"))
+	if err != nil || !resume || session.State != Submitted {
+		return Session{}, false, err
+	}
+	return session, true, nil
+}
+
+// remindApproval answers a bare approval: it never writes the ledger, only
+// reports each submitted ticket's standing and resends its approval card.
+func (g *Gateway) remindApproval(ctx context.Context, id string, session Session) error {
+	g.addReceipt(ctx, id)
+	p := g.project(session.Project)
+	if p.Ledger == nil {
+		return g.reply(ctx, id, fmt.Sprintf("未找到项目 %s 的账本", session.Project))
+	}
+	lines := make([]string, 0, len(session.Submitted))
+	for _, line := range session.Submitted {
+		ticket, _, _ := strings.Cut(line, " ")
+		lines = append(lines, g.remindTicket(ctx, id, p, ticket))
+	}
+	return g.reply(ctx, id, strings.Join(lines, "\n"))
+}
+
+func (g *Gateway) remindTicket(ctx context.Context, id string, p Project, ticket string) string {
+	prefix, _, _ := strings.Cut(ticket, "-")
+	t, err := p.Ledger.Read(ctx, ticket)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "intake approval reminder read %s failed: %v\n", ticket, err)
+		return fmt.Sprintf("账本中读取 %s 失败", ticket)
+	}
+	if refusal, done := newReview("批准", prefix, ticket, "").check(t, p); done {
+		return ticket + " 已放行"
+	} else if refusal != "" {
+		return refusal
+	}
+	g.sendApprovalCard(ctx, id, p, ticket)
+	return fmt.Sprintf("请点卡片「批准放行」确认 %s，或发：批准 %s", ticket, ticket)
+}
+
+// submittedStatus is the line telling the Agent the thread is submitted.
+func submittedStatus(submitted []string) string {
+	tickets := make([]string, 0, len(submitted))
+	for _, line := range submitted {
+		if i := strings.LastIndex(line, " "); i > 0 {
+			line = line[:i]
+		}
+		tickets = append(tickets, line)
+	}
+	return "[网关] 本话题已提交：" + strings.Join(tickets, "；") + "。放行由审批人在卡片或用“批准 票号”完成，审批结果以账本为准。"
 }
 
 // sendApprovalCard holds the review lock from reading ticket to sending its
