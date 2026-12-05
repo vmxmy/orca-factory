@@ -144,6 +144,8 @@ type submitHarness struct {
 	answers  []string
 	cards    []string
 	confirms []string
+	// confirmedReplies is len(replies) when the last confirm card arrived.
+	confirmedReplies int
 }
 
 func newSubmitHarness(t *testing.T, ledger *fakeLedger, answers ...string) *submitHarness {
@@ -180,15 +182,24 @@ func (h *submitHarness) start(t *testing.T, p Project) {
 		return nil
 	}
 	// Confirm cards (OF-723) go to h.confirms, so h.cards keeps counting
-	// approval cards only; a confirm card must follow a draft summary.
-	replyCard := func(_ context.Context, _, card string) error {
+	// approval cards only. A confirm card must follow a draft summary, reply
+	// to the message that summary replied to, and be that summary's only
+	// confirm card.
+	replyCard := func(_ context.Context, id, card string) error {
 		if !strings.Contains(card, `"action":"`+feishu.ConfirmAction+`"`) {
 			h.cards = append(h.cards, card)
 			return nil
 		}
-		if len(h.replies) == 0 || !strings.Contains(h.replies[len(h.replies)-1], "票面摘要") {
+		n := len(h.replies)
+		switch {
+		case n == 0 || !strings.Contains(h.replies[n-1], "票面摘要"):
 			t.Errorf("confirm card without a draft summary: %s", card)
+		case h.targets[n-1] != id:
+			t.Errorf("confirm card replies to %s, its draft summary to %s", id, h.targets[n-1])
+		case n == h.confirmedReplies:
+			t.Errorf("second confirm card for one draft summary: %s", card)
 		}
+		h.confirmedReplies = n
 		h.confirms = append(h.confirms, card)
 		return nil
 	}
@@ -730,6 +741,49 @@ func TestIntakeConfirmCard(t *testing.T) {
 		}
 		if len(*updates) != 1 || !strings.Contains((*updates)[0].card, "已提交并放行") {
 			t.Fatalf("updates=%+v", *updates)
+		}
+	})
+
+	t.Run("the callback answers from memory, not the session file", func(t *testing.T) {
+		const thread = "om_cc5"
+		h, _, draft := setup(t, thread)
+		if err := os.Remove(filepath.Join(h.dir, thread+".json")); err != nil {
+			t.Fatal(err)
+		}
+		for _, operator := range []string{"ou_MEMBER", "ou_STRANGER"} {
+			if toast, begin := press(t, h, operator, thread, draft); toast.Type != "error" || toast.Content != requesterOnlyReply || begin != nil {
+				t.Errorf("%s press: toast=%+v", operator, toast)
+			}
+		}
+		toast, begin := press(t, h, "ou_REDACTED", thread, draft)
+		if toast.Type != "success" || begin == nil {
+			t.Fatalf("requester press: toast=%+v", toast)
+		}
+		if err := begin(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if len(h.ledger.creates) != 0 || h.targets[len(h.targets)-1] != card || h.lastReply(t) != "本话题已关闭" {
+			t.Fatalf("creates=%d targets=%q replies=%q", len(h.ledger.creates), h.targets, h.replies)
+		}
+	})
+
+	t.Run("the button still works after a restart", func(t *testing.T) {
+		const thread = "om_cc6"
+		h, updates, draft := setup(t, thread)
+		h.start(t, h.g.projects[0])
+		h.g.updateCard = func(_ context.Context, id, c string) error { *updates = append(*updates, sent{id, c}); return nil }
+		if toast, begin := press(t, h, "ou_MEMBER", thread, draft); toast.Type != "error" || toast.Content != requesterOnlyReply || begin != nil {
+			t.Fatalf("member press after restart: toast=%+v", toast)
+		}
+		_, begin := press(t, h, "ou_REDACTED", thread, draft)
+		if begin == nil {
+			t.Fatal("requester press after restart has no deferred work")
+		}
+		if err := begin(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if len(h.ledger.creates) != 1 || len(*updates) != 1 {
+			t.Fatalf("creates=%d updates=%+v", len(h.ledger.creates), *updates)
 		}
 	})
 }

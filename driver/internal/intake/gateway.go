@@ -108,6 +108,10 @@ type Gateway struct {
 	threads        map[string]*sync.Mutex
 	slots          chan struct{}
 	maxTurns       int
+	// confirms maps a thread root to the facts of the session last written
+	// for it, loaded from the session files at startup: the confirm card
+	// callback reads only this, never the disk. Guarded by mu.
+	confirms map[string]confirmFacts
 	// projects is this gateway's current routable set, possibly empty (no
 	// discovery has ever succeeded, or none is eligible right now): every new
 	// topic still goes through selectProject, whose picker card then shows
@@ -157,7 +161,7 @@ func New(dir, chat, bot string, users, approvers []string, concurrency int, proj
 	if err := validateProjects(projects); err != nil {
 		return nil, err
 	}
-	g := &Gateway{dir: dir, chat: chat, bot: bot, users: users, approvers: approvers, threads: map[string]*sync.Mutex{}, slots: make(chan struct{}, concurrency), maxTurns: maxTurns, projects: projects, defaultRemote: defaultRemote, agent: agent, reply: reply, react: react, replyCard: replyCard, updateCard: updateCard, now: time.Now}
+	g := &Gateway{dir: dir, chat: chat, bot: bot, users: users, approvers: approvers, threads: map[string]*sync.Mutex{}, confirms: map[string]confirmFacts{}, slots: make(chan struct{}, concurrency), maxTurns: maxTurns, projects: projects, defaultRemote: defaultRemote, agent: agent, reply: reply, react: react, replyCard: replyCard, updateCard: updateCard, now: time.Now}
 	b, err := os.ReadFile(filepath.Join(dir, "recent.json"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
@@ -169,6 +173,24 @@ func New(dir, chat, bot string, users, approvers []string, concurrency int, proj
 	}
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		thread, ok := strings.CutSuffix(entry.Name(), ".json")
+		if !ok || !threadRoot.MatchString(thread) {
+			continue
+		}
+		session, resume, err := readSession(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "intake session %s not loaded: %v\n", entry.Name(), err)
+			continue
+		}
+		if resume {
+			g.confirms[thread] = factsOf(session)
+		}
 	}
 	return g, nil
 }
@@ -306,7 +328,7 @@ func (g *Gateway) Handle(ctx context.Context, event *im.P2MessageReceiveV1) erro
 	now := g.now()
 	if resume && (session.State == Closed || now.Sub(session.LastMessage) > idleClose) {
 		session.State = Closed
-		if err = writeJSON(path, session); err != nil {
+		if err = g.saveSession(thread, session); err != nil {
 			return err
 		}
 		return g.reply(ctx, id, closedReply)
@@ -318,7 +340,7 @@ func (g *Gateway) Handle(ctx context.Context, event *im.P2MessageReceiveV1) erro
 	if resume && isEndCommand(prompt) {
 		g.addReceipt(ctx, id)
 		session.State = Closed
-		if err = writeJSON(path, session); err != nil {
+		if err = g.saveSession(thread, session); err != nil {
 			return err
 		}
 		return g.reply(ctx, id, endedReply)
@@ -333,7 +355,7 @@ func (g *Gateway) Handle(ctx context.Context, event *im.P2MessageReceiveV1) erro
 		return g.selectProject(ctx, id, thread, path, session, resume, sender, prompt)
 	}
 	if resume && prompt == confirmCommand {
-		return g.confirm(ctx, id, thread, path, session, sender)
+		return g.confirm(ctx, id, thread, session, sender)
 	}
 	return g.respond(ctx, id, thread, path, session, resume, sender, prompt)
 }
@@ -394,7 +416,7 @@ func (g *Gateway) handleUnmentioned(ctx context.Context, m *im.EventMessage, id,
 	if isEndCommand(prompt) {
 		g.addReceipt(ctx, id)
 		session.State = Closed
-		if err := writeJSON(path, session); err != nil {
+		if err := g.saveSession(thread, session); err != nil {
 			return err
 		}
 		return g.reply(ctx, id, endedReply)
@@ -403,7 +425,7 @@ func (g *Gateway) handleUnmentioned(ctx context.Context, m *im.EventMessage, id,
 		return g.selectProject(ctx, id, thread, path, session, true, sender, prompt)
 	}
 	if prompt == confirmCommand {
-		return g.confirm(ctx, id, thread, path, session, sender)
+		return g.confirm(ctx, id, thread, session, sender)
 	}
 	return g.respond(ctx, id, thread, path, session, true, sender, prompt)
 }
@@ -421,7 +443,7 @@ func (g *Gateway) addReceipt(ctx context.Context, id string) {
 // respond runs one agent turn under the concurrency limit, persists the
 // session, and sends the reply. The turn and its draft corrections share one
 // query allowance (OF-427).
-func (g *Gateway) respond(ctx context.Context, id, thread, path string, session Session, resume bool, sender, prompt string) error {
+func (g *Gateway) respond(ctx context.Context, id, thread, _ string, session Session, resume bool, sender, prompt string) error {
 	ctx = withQueryBudget(ctx)
 	g.addReceipt(ctx, id)
 	label := session.speakerLabel(sender)
@@ -460,7 +482,7 @@ func (g *Gateway) respond(ctx context.Context, id, thread, path string, session 
 	answer, card, session, err := g.reviewDraft(ctx, thread, session, answer)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "intake draft correction failed for thread %s: %v\n", thread, err)
-		if err := writeJSON(path, session); err != nil {
+		if err := g.saveSession(thread, session); err != nil {
 			return err
 		}
 		return g.reply(ctx, id, failedReply)
@@ -478,7 +500,7 @@ func (g *Gateway) respond(ctx context.Context, id, thread, path string, session 
 			fmt.Fprintf(os.Stderr, "intake rolling summary rejected for thread %s\n", thread)
 		}
 	}
-	if err = writeJSON(path, session); err != nil {
+	if err = g.saveSession(thread, session); err != nil {
 		return err
 	}
 	// quietMarker lets the Agent sit out a turn (members chatting among
@@ -582,6 +604,30 @@ func (g *Gateway) lockThread(thread string) func() {
 	g.mu.Unlock()
 	lock.Lock()
 	return lock.Unlock
+}
+
+// confirmFacts is what a confirm card press is checked against: a session's
+// requester, state, draft fingerprint and last message time.
+type confirmFacts struct {
+	requester, draft string
+	state            SessionState
+	last             time.Time
+}
+
+func factsOf(s Session) confirmFacts {
+	return confirmFacts{requester: s.Requester, draft: draftFingerprint(s.Draft), state: s.State, last: s.LastMessage}
+}
+
+// saveSession writes thread's session file and then records its facts for
+// the confirm card callback.
+func (g *Gateway) saveSession(thread string, s Session) error {
+	if err := writeJSON(filepath.Join(g.dir, thread+".json"), s); err != nil {
+		return err
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.confirms[thread] = factsOf(s)
+	return nil
 }
 
 func readSession(path string) (Session, bool, error) {

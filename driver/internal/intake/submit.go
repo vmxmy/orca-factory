@@ -491,12 +491,12 @@ func submittedReply(tasks, held, approvers []string) string {
 }
 
 // confirm handles “确认提交”: only the session requester can submit.
-func (g *Gateway) confirm(ctx context.Context, id, thread, path string, session Session, sender string) error {
+func (g *Gateway) confirm(ctx context.Context, id, thread string, session Session, sender string) error {
 	g.addReceipt(ctx, id)
 	if sender != session.Requester {
 		return g.reply(ctx, id, requesterOnlyReply)
 	}
-	_, _, err := g.submitConfirmed(ctx, id, thread, path, session, sender)
+	_, _, err := g.submitConfirmed(ctx, id, thread, session, sender)
 	return err
 }
 
@@ -504,7 +504,7 @@ func (g *Gateway) confirm(ctx context.Context, id, thread, path string, session 
 // to id: only a pending draft is submitted, and a submitted thread just
 // repeats its tickets. It returns the thread's submitted lines, nil when
 // nothing is submitted, and whether every ticket is released.
-func (g *Gateway) submitConfirmed(ctx context.Context, id, thread, path string, session Session, sender string) ([]string, bool, error) {
+func (g *Gateway) submitConfirmed(ctx context.Context, id, thread string, session Session, sender string) ([]string, bool, error) {
 	p := g.project(session.Project)
 	reply := "本话题已提交：\n" + strings.Join(session.Submitted, "\n")
 	if session.State != Submitted {
@@ -521,7 +521,7 @@ func (g *Gateway) submitConfirmed(ctx context.Context, id, thread, path string, 
 			session.Submitted = append(session.Submitted, fmt.Sprintf("%s %s %s", t.Metadata.Identifier, t.Title, t.URL))
 		}
 		session.State, session.Draft, session.LastMessage = Submitted, nil, g.now()
-		if err := writeJSON(path, session); err != nil {
+		if err := g.saveSession(thread, session); err != nil {
 			return nil, false, err
 		}
 		reply = submittedReply(session.Submitted, nil, g.approvers) + cardHint
@@ -560,13 +560,12 @@ func isConfirmAction(event *callback.CardActionTriggerEvent) bool {
 	return cardAction(event) == feishu.ConfirmAction
 }
 
-// handleConfirmAction answers a confirm card press with a toast. The submit
-// runs afterwards under the thread lock, rechecked there, through the same
-// path as “确认提交”, and then settles the card even when the text reply
-// failed. The callback reads the local session file because refusing a
-// non-requester or a stale card with an error toast needs Requester and the
-// current Draft, as the project picker's callback does; it never touches the
-// ledger or sends anything.
+// handleConfirmAction answers a confirm card press with a toast. The callback
+// only consults the session facts kept in memory (confirms), never the
+// session file, the ledger or the chat. The returned work re-reads the
+// session under the thread lock and checks the press again, then submits
+// through the same path as “确认提交” and settles the card even when the
+// text reply failed.
 func (g *Gateway) handleConfirmAction(event *callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, func(context.Context) error) {
 	e := event.Event
 	thread, _ := e.Action.Value[feishu.ConfirmThreadKey].(string)
@@ -578,21 +577,23 @@ func (g *Gateway) handleConfirmAction(event *callback.CardActionTriggerEvent) (*
 		return toast("error", "无法识别的卡片操作"), nil
 	}
 	operator, card := e.Operator.OpenID, e.Context.OpenMessageID
-	path := filepath.Join(g.dir, thread+".json")
-	if refusal := g.confirmRefusal(path, operator, draft); refusal != "" {
+	g.mu.Lock()
+	facts, known := g.confirms[thread]
+	g.mu.Unlock()
+	if refusal := g.confirmRefusal(facts, known, operator, draft); refusal != "" {
 		return toast("error", refusal), nil
 	}
 	return toast("success", "正在提交"), func(ctx context.Context) error {
 		unlock := g.lockThread(thread)
 		defer unlock()
-		if refusal := g.confirmRefusal(path, operator, draft); refusal != "" {
-			return g.reply(ctx, card, refusal)
-		}
-		session, _, err := readSession(path)
+		session, resume, err := readSession(filepath.Join(g.dir, thread+".json"))
 		if err != nil {
 			return err
 		}
-		submitted, released, err := g.submitConfirmed(ctx, card, thread, path, session, operator)
+		if refusal := g.confirmRefusal(factsOf(session), resume, operator, draft); refusal != "" {
+			return g.reply(ctx, card, refusal)
+		}
+		submitted, released, err := g.submitConfirmed(ctx, card, thread, session, operator)
 		if submitted == nil {
 			return err
 		}
@@ -624,21 +625,20 @@ func allReleased(ctx context.Context, ledger Ledger, tickets []string) bool {
 }
 
 // confirmRefusal returns why operator's press on the card for draft must
-// not submit the thread at path, or "".
-func (g *Gateway) confirmRefusal(path, operator, draft string) string {
-	if !slices.Contains(g.users, operator) {
-		return deniedReply
-	}
-	session, resume, err := readSession(path)
+// not submit a thread whose session has facts f, or "". known is false when
+// the thread has no session. The requester check comes first, so anyone
+// else always hears requesterOnlyReply.
+func (g *Gateway) confirmRefusal(f confirmFacts, known bool, operator, draft string) string {
 	switch {
-	case err != nil:
-		fmt.Fprintf(os.Stderr, "intake confirm card read %s failed: %v\n", path, err)
-		return failedReply
-	case !resume || session.State == Closed || g.now().Sub(session.LastMessage) > idleClose:
+	case !known:
 		return "本话题已关闭"
-	case operator != session.Requester:
+	case operator != f.requester:
 		return requesterOnlyReply
-	case session.State != Submitted && draftFingerprint(session.Draft) != draft:
+	case f.state == Closed || g.now().Sub(f.last) > idleClose:
+		return "本话题已关闭"
+	case !slices.Contains(g.users, operator):
+		return deniedReply
+	case f.state == AwaitingConfirm && f.draft != draft:
 		return "草稿已更新，请使用最新的确认卡片"
 	}
 	return ""
