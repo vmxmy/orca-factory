@@ -53,3 +53,44 @@ func (c IntakeCard) JSON() string {
 	elements = append(elements, plainDiv(fmt.Sprintf("也可发文字：批准 %[1]s、驳回 %[1]s <理由>", c.Ticket)))
 	return cardBody("待审批 "+c.Ticket, "orange", elements)
 }
+
+// The intake confirm card's callback contract (OF-723): the button names
+// the thread root and the fingerprint of the draft the card shows.
+const (
+	ConfirmAction    = "intake_confirm"
+	ConfirmThreadKey = "thread"
+	ConfirmDraftKey  = "draft"
+)
+
+// ConfirmTicket is one draft ticket as the confirm card shows it.
+type ConfirmTicket struct {
+	Title, Deps      string
+	Lane, ScopeFiles int
+}
+
+// ConfirmCard asks the requester to submit the validated draft. Titles and
+// dependencies come from the intake Agent's draft, so every element is
+// plain_text.
+func ConfirmCard(thread, draft string, tickets []ConfirmTicket) string {
+	elements := make([]any, 0, len(tickets)+2)
+	for _, t := range tickets {
+		elements = append(elements, plainDiv(fmt.Sprintf("%s\nLANE %d · SCOPE %d 个文件 · 依赖：%s", t.Title, t.Lane, t.ScopeFiles, t.Deps)))
+	}
+	elements = append(elements,
+		map[string]any{"tag": "button", "name": "intake_confirm", "text": buttonText("确认提交"), "type": "primary",
+			"behaviors": []any{map[string]any{"type": "callback", "value": map[string]any{
+				HumanActionKey: ConfirmAction, ConfirmThreadKey: thread, ConfirmDraftKey: draft,
+			}}}},
+		plainDiv("仅需求人可确认；也可回复“确认提交”"))
+	return cardBody(fmt.Sprintf("待确认 · %d 张票", len(tickets)), "blue", elements)
+}
+
+// ConfirmedCard replaces the confirm card once the thread is submitted, so
+// no button remains to press.
+func ConfirmedCard(tickets []string, released bool) string {
+	title := "已提交"
+	if released {
+		title = "已提交并放行"
+	}
+	return cardBody(title, "green", []any{plainDiv(title + "：" + strings.Join(tickets, "、"))})
+}

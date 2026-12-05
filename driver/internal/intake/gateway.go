@@ -457,7 +457,7 @@ func (g *Gateway) respond(ctx context.Context, id, thread, path string, session 
 		session.State = Chatting
 	}
 	session.LastMessage = g.now()
-	answer, session, err = g.reviewDraft(ctx, thread, session, answer)
+	answer, card, session, err := g.reviewDraft(ctx, thread, session, answer)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "intake draft correction failed for thread %s: %v\n", thread, err)
 		if err := writeJSON(path, session); err != nil {
@@ -486,7 +486,13 @@ func (g *Gateway) respond(ctx context.Context, id, thread, path string, session 
 	if strings.TrimSpace(answer) == quietMarker {
 		return nil
 	}
-	return g.reply(ctx, id, answer)
+	if err := g.reply(ctx, id, answer); err != nil || card == "" {
+		return err
+	}
+	if err := g.replyCard(ctx, id, card); err != nil {
+		fmt.Fprintf(os.Stderr, "intake confirm card for thread %s failed: %v\n", thread, err)
+	}
+	return nil
 }
 
 // rollSummary runs one extra agent turn inside session asking it to compress

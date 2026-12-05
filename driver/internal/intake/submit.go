@@ -2,6 +2,8 @@ package intake
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -12,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
 	im "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 	"github.com/vmxmy/orca-factory/driver/internal/feishu"
 	"github.com/vmxmy/orca-factory/driver/internal/issues"
@@ -479,48 +482,147 @@ func submittedReply(tasks, held, approvers []string) string {
 	return b.String()
 }
 
-// confirm handles “确认提交”: only the session requester can submit, only a
-// pending draft is submitted, and a submitted thread just repeats its
-// tickets.
+// confirm handles “确认提交”: only the session requester can submit.
 func (g *Gateway) confirm(ctx context.Context, id, thread, path string, session Session, sender string) error {
 	g.addReceipt(ctx, id)
 	if sender != session.Requester {
 		return g.reply(ctx, id, requesterOnlyReply)
 	}
-	p := g.project(session.Project)
-	selfApprover := slices.Contains(g.approvers, sender)
-	if session.State == Submitted {
-		reply := "本话题已提交：\n" + strings.Join(session.Submitted, "\n")
-		if selfApprover {
-			reply = g.selfRelease(ctx, p, sender, session.Submitted)
-		}
-		err := g.reply(ctx, id, reply)
-		g.sendApprovalCards(ctx, id, p, session.Submitted)
-		return err
-	}
-	if session.State != AwaitingConfirm || len(session.Draft) == 0 || p.Ledger == nil {
-		return g.reply(ctx, id, noDraftReply)
-	}
-	tasks, err := submit(ctx, p.Ledger, thread, session.Draft)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "intake submit failed for thread %s: %v\n", thread, err)
-		return g.reply(ctx, id, failedReply)
-	}
-	session.Submitted = make([]string, 0, len(tasks))
-	for _, t := range tasks {
-		session.Submitted = append(session.Submitted, fmt.Sprintf("%s %s %s", t.Metadata.Identifier, t.Title, t.URL))
-	}
-	session.State, session.Draft, session.LastMessage = Submitted, nil, g.now()
-	if err := writeJSON(path, session); err != nil {
-		return err
-	}
-	reply := submittedReply(session.Submitted, nil, g.approvers) + cardHint
-	if selfApprover {
-		reply = g.selfRelease(ctx, p, sender, session.Submitted)
-	}
-	err = g.reply(ctx, id, reply)
-	g.sendApprovalCards(ctx, id, p, session.Submitted)
+	_, _, err := g.submitConfirmed(ctx, id, thread, path, session, sender)
 	return err
+}
+
+// submitConfirmed runs the requester's confirm, typed or pressed, replying
+// to id: only a pending draft is submitted, and a submitted thread just
+// repeats its tickets. It returns the thread's submitted lines, nil when
+// nothing is submitted, and whether every ticket is released.
+func (g *Gateway) submitConfirmed(ctx context.Context, id, thread, path string, session Session, sender string) ([]string, bool, error) {
+	p := g.project(session.Project)
+	reply := "本话题已提交：\n" + strings.Join(session.Submitted, "\n")
+	if session.State != Submitted {
+		if session.State != AwaitingConfirm || len(session.Draft) == 0 || p.Ledger == nil {
+			return nil, false, g.reply(ctx, id, noDraftReply)
+		}
+		tasks, err := submit(ctx, p.Ledger, thread, session.Draft)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "intake submit failed for thread %s: %v\n", thread, err)
+			return nil, false, g.reply(ctx, id, failedReply)
+		}
+		session.Submitted = make([]string, 0, len(tasks))
+		for _, t := range tasks {
+			session.Submitted = append(session.Submitted, fmt.Sprintf("%s %s %s", t.Metadata.Identifier, t.Title, t.URL))
+		}
+		session.State, session.Draft, session.LastMessage = Submitted, nil, g.now()
+		if err := writeJSON(path, session); err != nil {
+			return nil, false, err
+		}
+		reply = submittedReply(session.Submitted, nil, g.approvers) + cardHint
+	}
+	released := false
+	if slices.Contains(g.approvers, sender) {
+		reply, released = g.selfRelease(ctx, p, sender, session.Submitted)
+	}
+	err := g.reply(ctx, id, reply)
+	g.sendApprovalCards(ctx, id, p, session.Submitted)
+	return session.Submitted, released, err
+}
+
+// draftFingerprint names a draft on its confirm card, so a press on the card
+// of a replaced draft submits nothing.
+func draftFingerprint(draft []PendingTicket) string {
+	b, _ := json.Marshal(draft)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])[:12]
+}
+
+// confirmCard renders the confirm card for a validated draft; "" when the
+// checkout cannot be read to count SCOPE files, since the summary already
+// names the text command.
+func confirmCard(p Project, thread string, draft []PendingTicket) string {
+	files, err := checkoutFiles(p.Checkout)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "intake confirm card for thread %s: checkout failed: %v\n", thread, err)
+		return ""
+	}
+	tickets := make([]feishu.ConfirmTicket, 0, len(draft))
+	for _, t := range draft {
+		scope := strings.Fields(t.Scope)
+		matched := 0
+		for _, f := range files {
+			if matchAny(f, scope) {
+				matched++
+			}
+		}
+		deps := "无"
+		if len(t.Blockers) > 0 {
+			deps = strings.Join(t.Blockers, ", ")
+		}
+		tickets = append(tickets, feishu.ConfirmTicket{Title: t.Title, Deps: deps, Lane: t.Lane, ScopeFiles: matched})
+	}
+	return feishu.ConfirmCard(thread, draftFingerprint(draft), tickets)
+}
+
+func isConfirmAction(event *callback.CardActionTriggerEvent) bool {
+	return cardAction(event) == feishu.ConfirmAction
+}
+
+// handleConfirmAction answers a confirm card press with a toast. The submit
+// runs afterwards under the thread lock, rechecked there, through the same
+// path as “确认提交”, and then settles the card.
+func (g *Gateway) handleConfirmAction(event *callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, func(context.Context) error) {
+	e := event.Event
+	thread, _ := e.Action.Value[feishu.ConfirmThreadKey].(string)
+	draft, _ := e.Action.Value[feishu.ConfirmDraftKey].(string)
+	if e.Operator == nil || e.Operator.OpenID == "" || e.Context == nil || !threadRoot.MatchString(thread) || !threadRoot.MatchString(e.Context.OpenMessageID) {
+		return toast("error", "无法识别的卡片操作"), nil
+	}
+	if _, owned := g.chatProject(e.Context.OpenChatID); e.Context.OpenChatID != g.chat && !owned {
+		return toast("error", "无法识别的卡片操作"), nil
+	}
+	operator, card := e.Operator.OpenID, e.Context.OpenMessageID
+	path := filepath.Join(g.dir, thread+".json")
+	if refusal := g.confirmRefusal(path, operator, draft); refusal != "" {
+		return toast("error", refusal), nil
+	}
+	return toast("success", "正在提交"), func(ctx context.Context) error {
+		unlock := g.lockThread(thread)
+		defer unlock()
+		if refusal := g.confirmRefusal(path, operator, draft); refusal != "" {
+			return g.reply(ctx, card, refusal)
+		}
+		session, _, err := readSession(path)
+		if err != nil {
+			return err
+		}
+		submitted, released, err := g.submitConfirmed(ctx, card, thread, path, session, operator)
+		if err != nil || submitted == nil {
+			return err
+		}
+		tickets := make([]string, 0, len(submitted))
+		for _, line := range submitted {
+			ticket, _, _ := strings.Cut(line, " ")
+			tickets = append(tickets, ticket)
+		}
+		return g.updateCard(ctx, card, feishu.ConfirmedCard(tickets, released))
+	}
+}
+
+// confirmRefusal returns why operator's press on the card for draft must
+// not submit the thread at path, or "".
+func (g *Gateway) confirmRefusal(path, operator, draft string) string {
+	session, resume, err := readSession(path)
+	switch {
+	case err != nil:
+		fmt.Fprintf(os.Stderr, "intake confirm card read %s failed: %v\n", path, err)
+		return failedReply
+	case !resume || session.State == Closed || g.now().Sub(session.LastMessage) > idleClose:
+		return "本话题已关闭"
+	case operator != session.Requester:
+		return requesterOnlyReply
+	case session.State != Submitted && draftFingerprint(session.Draft) != draft:
+		return "草稿已更新，请使用最新的确认卡片"
+	}
+	return ""
 }
 
 // sendApprovalCards replies an approval card for each submitted line's
@@ -647,10 +749,11 @@ func (g *Gateway) sendApprovalCard(ctx context.Context, id string, p Project, ti
 }
 
 // selfRelease applies a requester-approver's confirm as “批准” to each
-// submitted line's ticket under the approval rules, and returns the reply.
+// submitted line's ticket under the approval rules, and returns the reply
+// and whether every ticket is released.
 // Already released tickets and recorded events are skipped, so a repeated
 // confirm only fills in what a crash left out.
-func (g *Gateway) selfRelease(ctx context.Context, p Project, requester string, submitted []string) string {
+func (g *Gateway) selfRelease(ctx context.Context, p Project, requester string, submitted []string) (string, bool) {
 	var held []string
 	for _, line := range submitted {
 		ticket, _, _ := strings.Cut(line, " ")
@@ -659,9 +762,9 @@ func (g *Gateway) selfRelease(ctx context.Context, p Project, requester string, 
 		}
 	}
 	if len(held) == 0 {
-		return "已提交并放行（需求人即审批人）：\n" + strings.Join(submitted, "\n")
+		return "已提交并放行（需求人即审批人）：\n" + strings.Join(submitted, "\n"), true
 	}
-	return submittedReply(submitted, held, g.approvers) + cardHint
+	return submittedReply(submitted, held, g.approvers) + cardHint, false
 }
 
 // releaseTicket returns why ticket stays unreleased, or "" once released.
@@ -697,28 +800,29 @@ func (g *Gateway) releaseTicket(ctx context.Context, p Project, requester, ticke
 
 // reviewDraft validates a draft in the Agent's answer, giving the Agent up
 // to draftCorrections extra turns to fix it before the requester sees
-// anything. It returns the text to post and the session with the draft
-// recorded; an answer without a draft passes through unchanged.
-func (g *Gateway) reviewDraft(ctx context.Context, thread string, session Session, answer string) (string, Session, error) {
+// anything. It returns the text to post, the confirm card to post after it
+// for a newly validated draft, and the session with the draft recorded; an
+// answer without a draft passes through unchanged.
+func (g *Gateway) reviewDraft(ctx context.Context, thread string, session Session, answer string) (string, string, Session, error) {
 	p := g.project(session.Project)
 	if p.Ledger == nil {
-		return answer, session, nil
+		return answer, "", session, nil
 	}
 	for attempt := 0; hasDraft(answer); attempt++ {
 		tickets, problems := validateDraft(ctx, p, thread, session.Requester, answer)
 		if problems == nil {
 			session.State, session.Draft = AwaitingConfirm, tickets
-			return draftSummary(answer, tickets), session, nil
+			return draftSummary(answer, tickets), confirmCard(p, thread, tickets), session, nil
 		}
 		if attempt == draftCorrections {
 			fmt.Fprintf(os.Stderr, "intake draft rejected for thread %s after %d corrections\n", thread, attempt)
-			return "草稿未通过网关校验：\n- " + strings.Join(problems, "\n- "), session, nil
+			return "草稿未通过网关校验：\n- " + strings.Join(problems, "\n- "), "", session, nil
 		}
 		var err error
 		if answer, err = g.turn(ctx, Turn{Session: session.ID, Resume: true, Prompt: correctionPrompt(problems), Project: p}); err != nil {
-			return "", session, err
+			return "", "", session, err
 		}
 		session.Turns++
 	}
-	return answer, session, nil
+	return answer, "", session, nil
 }
