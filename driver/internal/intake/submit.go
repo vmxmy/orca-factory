@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/vmxmy/orca-factory/driver/internal/feishu"
 	"github.com/vmxmy/orca-factory/driver/internal/issues"
 	"github.com/vmxmy/orca-factory/driver/internal/merge"
 	"github.com/vmxmy/orca-factory/driver/internal/task"
@@ -460,6 +461,8 @@ func intakeMarker(description string) (thread, key string, ok bool) {
 	return "", "", false
 }
 
+const cardHint = "\n审批人可点卡片「批准放行」，或发：批准 <票号>"
+
 func submittedReply(tasks, held, approvers []string) string {
 	var b strings.Builder
 	b.WriteString("已提交，待审批人放行：\n" + strings.Join(tasks, "\n"))
@@ -485,11 +488,14 @@ func (g *Gateway) confirm(ctx context.Context, id, thread, path string, session 
 	}
 	p := g.project(session.Project)
 	selfApprover := slices.Contains(g.approvers, sender)
-	if session.State == Submitted && selfApprover {
-		return g.reply(ctx, id, g.selfRelease(ctx, p, sender, session.Submitted))
-	}
 	if session.State == Submitted {
-		return g.reply(ctx, id, "本话题已提交：\n"+strings.Join(session.Submitted, "\n"))
+		reply := "本话题已提交：\n" + strings.Join(session.Submitted, "\n")
+		if selfApprover {
+			reply = g.selfRelease(ctx, p, sender, session.Submitted)
+		}
+		err := g.reply(ctx, id, reply)
+		g.sendApprovalCards(ctx, id, p, session.Submitted)
+		return err
 	}
 	if session.State != AwaitingConfirm || len(session.Draft) == 0 || p.Ledger == nil {
 		return g.reply(ctx, id, noDraftReply)
@@ -507,10 +513,62 @@ func (g *Gateway) confirm(ctx context.Context, id, thread, path string, session 
 	if err := writeJSON(path, session); err != nil {
 		return err
 	}
+	reply := submittedReply(session.Submitted, nil, g.approvers) + cardHint
 	if selfApprover {
-		return g.reply(ctx, id, g.selfRelease(ctx, p, sender, session.Submitted))
+		reply = g.selfRelease(ctx, p, sender, session.Submitted)
 	}
-	return g.reply(ctx, id, submittedReply(session.Submitted, nil, g.approvers))
+	err = g.reply(ctx, id, reply)
+	g.sendApprovalCards(ctx, id, p, session.Submitted)
+	return err
+}
+
+// sendApprovalCards replies an approval card for each submitted line's
+// ticket. A failed card is logged; the text reply names the commands.
+func (g *Gateway) sendApprovalCards(ctx context.Context, id string, p Project, submitted []string) {
+	if p.Ledger == nil {
+		return
+	}
+	for _, line := range submitted {
+		ticket, _, _ := strings.Cut(line, " ")
+		g.sendApprovalCard(ctx, id, p, ticket)
+	}
+}
+
+// sendApprovalCard holds the review lock from reading ticket to sending its
+// card, so an approval cannot land in between; the card's lane comes from
+// this one checkout scan, and a lane-3 ticket gets no card.
+func (g *Gateway) sendApprovalCard(ctx context.Context, id string, p Project, ticket string) {
+	unlock := g.lockThread("review/" + ticket)
+	defer unlock()
+	prefix, _, _ := strings.Cut(ticket, "-")
+	t, err := p.Ledger.Read(ctx, ticket)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "intake approval card %s read failed: %v\n", ticket, err)
+		return
+	}
+	if refusal, done := newReview("批准", prefix, ticket, "").check(t, p); done || refusal != "" {
+		return
+	}
+	files, err := checkoutFiles(p.Checkout)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "intake approval card %s checkout failed: %v\n", ticket, err)
+		return
+	}
+	scope := faceScope(t.Description)
+	matched := 0
+	for _, f := range files {
+		if matchAny(f, scope) {
+			matched++
+		}
+	}
+	lane := predictLane(files, scope, strings.Fields(p.Lane2Globs), strings.Fields(p.Lane3Globs))
+	if lane == 3 {
+		return
+	}
+	card := feishu.IntakeCard{Ticket: ticket, Title: t.Title, URL: t.URL, Lane: lane, ScopeFiles: matched, Approvers: g.approvers}.JSON()
+	if err := g.replyCard(ctx, id, card); err != nil {
+		fmt.Fprintf(os.Stderr, "intake approval card %s failed: %v\n", ticket, err)
+	}
 }
 
 // selfRelease applies a requester-approver's confirm as “批准” to each
@@ -528,7 +586,7 @@ func (g *Gateway) selfRelease(ctx context.Context, p Project, requester string, 
 	if len(held) == 0 {
 		return "已提交并放行（需求人即审批人）：\n" + strings.Join(submitted, "\n")
 	}
-	return submittedReply(submitted, held, g.approvers)
+	return submittedReply(submitted, held, g.approvers) + cardHint
 }
 
 // releaseTicket returns why ticket stays unreleased, or "" once released.

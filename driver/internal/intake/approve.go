@@ -3,6 +3,7 @@ package intake
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -471,17 +472,25 @@ func (g *Gateway) applyHumanReview(ctx context.Context, sender string, r review,
 	return "已" + r.verb + " " + r.ticket, true
 }
 
-func isHumanAction(event *callback.CardActionTriggerEvent) bool {
+func cardAction(event *callback.CardActionTriggerEvent) string {
 	if event == nil || event.Event == nil || event.Event.Action == nil {
-		return false
+		return ""
 	}
 	action, _ := event.Event.Action.Value[feishu.HumanActionKey].(string)
-	return action == feishu.HumanAction
+	return action
 }
 
-// parseHumanAction reads a press on the human-ticket card. The chat must be
-// one the gateway serves.
-func (g *Gateway) parseHumanAction(event *callback.CardActionTriggerEvent) (review, bool) {
+func isHumanAction(event *callback.CardActionTriggerEvent) bool {
+	return cardAction(event) == feishu.HumanAction
+}
+
+func isIntakeAction(event *callback.CardActionTriggerEvent) bool {
+	return cardAction(event) == feishu.IntakeAction
+}
+
+// parseCardReview reads a press on a review card whose verb is one of verbs.
+// The chat must be one the gateway serves.
+func (g *Gateway) parseCardReview(event *callback.CardActionTriggerEvent, verbs ...string) (review, bool) {
 	e := event.Event
 	if e.Operator == nil || e.Operator.OpenID == "" || e.Context == nil || !threadRoot.MatchString(e.Context.OpenMessageID) {
 		return review{}, false
@@ -491,14 +500,22 @@ func (g *Gateway) parseHumanAction(event *callback.CardActionTriggerEvent) (revi
 	}
 	verb, _ := e.Action.Value[feishu.HumanVerbKey].(string)
 	ticket, _ := e.Action.Value[feishu.HumanTicketKey].(string)
-	rawAttempt, _ := e.Action.Value[feishu.HumanAttemptKey].(string)
-	attempt, err := strconv.Atoi(rawAttempt)
 	id := ticketID.FindStringSubmatch(ticket)
-	if err != nil || attempt < 1 || id == nil || !slices.Contains([]string{feishu.VerbRelease, feishu.VerbRuling, feishu.VerbScope, feishu.VerbCancel}, verb) {
+	if id == nil || !slices.Contains(verbs, verb) {
 		return review{}, false
 	}
 	note, _ := e.Action.FormValue[feishu.HumanNoteField].(string)
-	r := newReview(verb, id[1], ticket, strings.TrimSpace(note))
+	return newReview(verb, id[1], ticket, strings.TrimSpace(note)), true
+}
+
+// parseHumanAction reads a press on the human-ticket card.
+func (g *Gateway) parseHumanAction(event *callback.CardActionTriggerEvent) (review, bool) {
+	r, ok := g.parseCardReview(event, feishu.VerbRelease, feishu.VerbRuling, feishu.VerbScope, feishu.VerbCancel)
+	rawAttempt, _ := event.Event.Action.Value[feishu.HumanAttemptKey].(string)
+	attempt, err := strconv.Atoi(rawAttempt)
+	if !ok || err != nil || attempt < 1 {
+		return review{}, false
+	}
 	r.attempt = attempt
 	return r, true
 }
@@ -539,6 +556,53 @@ func (g *Gateway) handleHumanAction(event *callback.CardActionTriggerEvent) (*ca
 			return g.reply(ctx, card, reply)
 		}
 		return g.updateCard(ctx, card, feishu.SettledHumanCard(r.ticket, t.Title, r.verb, operator, r.reason))
+	}
+}
+
+// handleIntakeAction answers a press on the intake approval card with a
+// toast. Like handleHumanAction, the ledger read and write run afterwards
+// under the review lock, through the same check and writes as the text
+// commands.
+func (g *Gateway) handleIntakeAction(event *callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, func(context.Context) error) {
+	r, ok := g.parseCardReview(event, feishu.VerbApprove, feishu.VerbReject)
+	if !ok {
+		return toast("error", "无法识别的卡片操作"), nil
+	}
+	operator, card := event.Event.Operator.OpenID, event.Event.Context.OpenMessageID
+	if !slices.Contains(g.approvers, operator) {
+		return toast("error", noApprovalReply), nil
+	}
+	if !r.approve && r.reason == "" {
+		return toast("error", "请先在输入框填写驳回理由"), nil
+	}
+	if r.approve && r.reason != "" {
+		return toast("error", "批准不带理由，需要说明时请驳回"), nil
+	}
+	return toast("success", "正在处理 "+r.ticket), func(ctx context.Context) error {
+		p := g.project(r.prefix)
+		if p.Ledger == nil {
+			return g.reply(ctx, card, fmt.Sprintf("未找到项目 %s 的账本", r.prefix))
+		}
+		unlock := g.lockThread("review/" + r.ticket)
+		defer unlock()
+		t, err := p.Ledger.Read(ctx, r.ticket)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "intake review read %s failed: %v\n", r.ticket, err)
+			return g.reply(ctx, card, fmt.Sprintf("账本中读取 %s 失败", r.ticket))
+		}
+		refusal, done := r.check(t, p)
+		if done {
+			return g.updateCard(ctx, card, feishu.SettledHumanCard(r.ticket, t.Title, r.verb, "", ""))
+		}
+		if refusal != "" {
+			return g.reply(ctx, card, refusal)
+		}
+		if err := g.applyReview(ctx, p.Ledger, t.Metadata.ID, operator, r); err != nil {
+			fmt.Fprintf(os.Stderr, "intake review %s %s failed: %v\n", r.verb, r.ticket, err)
+			return g.reply(ctx, card, failedReply)
+		}
+		notifyErr := g.notifyRequester(ctx, t.Description, r)
+		return errors.Join(notifyErr, g.updateCard(ctx, card, feishu.SettledHumanCard(r.ticket, t.Title, r.verb, operator, r.reason)))
 	}
 }
 

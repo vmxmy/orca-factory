@@ -138,6 +138,7 @@ type submitHarness struct {
 	replies []string
 	targets []string
 	answers []string
+	cards   []string
 }
 
 func newSubmitHarness(t *testing.T, ledger *fakeLedger, answers ...string) *submitHarness {
@@ -173,7 +174,11 @@ func (h *submitHarness) start(t *testing.T, p Project) {
 		h.targets = append(h.targets, id)
 		return nil
 	}
-	g, err := New(h.dir, "oc_REDACTED", "ou_BOT_REDACTED", []string{"ou_REDACTED", "ou_MEMBER"}, []string{"ou_APPROVER1", "ou_APPROVER2"}, 1, []Project{p}, p.Remote, agent, reply, noopReact, nil, nil)
+	replyCard := func(_ context.Context, _, card string) error {
+		h.cards = append(h.cards, card)
+		return nil
+	}
+	g, err := New(h.dir, "oc_REDACTED", "ou_BOT_REDACTED", []string{"ou_REDACTED", "ou_MEMBER"}, []string{"ou_APPROVER1", "ou_APPROVER2"}, 1, []Project{p}, p.Remote, agent, reply, noopReact, replyCard, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

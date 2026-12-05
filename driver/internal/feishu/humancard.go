@@ -83,14 +83,18 @@ func (c HumanCard) JSON() string {
 }
 
 // SettledHumanCard replaces the decision card once the ledger holds the
-// decision, so no button remains to press.
+// decision, so no button remains to press. An empty operator, for a decision
+// already recorded, leaves out the mention.
 func SettledHumanCard(ticket, title, verb, operator, detail string) string {
-	elements := []any{plainDiv(title), map[string]any{"tag": "markdown", "content": fmt.Sprintf("已由 <at id=%s></at> %s", operator, verb)}}
+	elements := []any{plainDiv(title), plainDiv("已" + verb)}
+	if operator != "" {
+		elements[1] = map[string]any{"tag": "markdown", "content": fmt.Sprintf("已由 <at id=%s></at> %s", operator, verb)}
+	}
 	if detail != "" {
 		elements = append(elements, plainDiv(detail))
 	}
 	template := "green"
-	if verb == VerbCancel {
+	if verb == VerbCancel || verb == VerbReject {
 		template = "grey"
 	}
 	return cardBody(ticket+" 已"+verb, template, elements)
