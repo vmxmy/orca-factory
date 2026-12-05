@@ -3,6 +3,7 @@ package intake
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -600,10 +601,8 @@ func (g *Gateway) handleIntakeAction(event *callback.CardActionTriggerEvent) (*c
 			fmt.Fprintf(os.Stderr, "intake review %s %s failed: %v\n", r.verb, r.ticket, err)
 			return g.reply(ctx, card, failedReply)
 		}
-		if err := g.notifyRequester(ctx, t.Description, r); err != nil {
-			return err
-		}
-		return g.updateCard(ctx, card, feishu.SettledHumanCard(r.ticket, t.Title, r.verb, operator, r.reason))
+		notifyErr := g.notifyRequester(ctx, t.Description, r)
+		return errors.Join(notifyErr, g.updateCard(ctx, card, feishu.SettledHumanCard(r.ticket, t.Title, r.verb, operator, r.reason)))
 	}
 }
 

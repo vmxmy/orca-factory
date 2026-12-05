@@ -461,6 +461,8 @@ func intakeMarker(description string) (thread, key string, ok bool) {
 	return "", "", false
 }
 
+const cardHint = "\n审批人可点卡片「批准放行」，或发：批准 <票号>"
+
 func submittedReply(tasks, held, approvers []string) string {
 	var b strings.Builder
 	b.WriteString("已提交，待审批人放行：\n" + strings.Join(tasks, "\n"))
@@ -486,11 +488,14 @@ func (g *Gateway) confirm(ctx context.Context, id, thread, path string, session 
 	}
 	p := g.project(session.Project)
 	selfApprover := slices.Contains(g.approvers, sender)
-	if session.State == Submitted && selfApprover {
-		return g.reply(ctx, id, g.selfRelease(ctx, p, sender, session.Submitted))
-	}
 	if session.State == Submitted {
-		return g.reply(ctx, id, "本话题已提交：\n"+strings.Join(session.Submitted, "\n"))
+		reply := "本话题已提交：\n" + strings.Join(session.Submitted, "\n")
+		if selfApprover {
+			reply = g.selfRelease(ctx, p, sender, session.Submitted)
+		}
+		err := g.reply(ctx, id, reply)
+		g.sendApprovalCards(ctx, id, p, session.Submitted)
+		return err
 	}
 	if session.State != AwaitingConfirm || len(session.Draft) == 0 || p.Ledger == nil {
 		return g.reply(ctx, id, noDraftReply)
@@ -500,7 +505,6 @@ func (g *Gateway) confirm(ctx context.Context, id, thread, path string, session 
 		fmt.Fprintf(os.Stderr, "intake submit failed for thread %s: %v\n", thread, err)
 		return g.reply(ctx, id, failedReply)
 	}
-	pending := session.Draft
 	session.Submitted = make([]string, 0, len(tasks))
 	for _, t := range tasks {
 		session.Submitted = append(session.Submitted, fmt.Sprintf("%s %s %s", t.Metadata.Identifier, t.Title, t.URL))
@@ -509,29 +513,61 @@ func (g *Gateway) confirm(ctx context.Context, id, thread, path string, session 
 	if err := writeJSON(path, session); err != nil {
 		return err
 	}
+	reply := submittedReply(session.Submitted, nil, g.approvers) + cardHint
 	if selfApprover {
-		return g.reply(ctx, id, g.selfRelease(ctx, p, sender, session.Submitted))
+		reply = g.selfRelease(ctx, p, sender, session.Submitted)
 	}
-	if err := g.reply(ctx, id, submittedReply(session.Submitted, nil, g.approvers)+"\n审批人可点卡片「批准放行」，或发：批准 <票号>"); err != nil {
-		return err
-	}
-	g.sendApprovalCards(ctx, id, tasks, pending)
-	return nil
+	err = g.reply(ctx, id, reply)
+	g.sendApprovalCards(ctx, id, p, session.Submitted)
+	return err
 }
 
-// sendApprovalCards replies one approval card per submitted ticket below
-// lane 3. tasks and pending are in the same order. A failed card is logged;
-// the text reply already names the tickets and the commands.
-func (g *Gateway) sendApprovalCards(ctx context.Context, id string, tasks []issues.Task, pending []PendingTicket) {
-	for i, t := range tasks {
-		if pending[i].Lane == 3 {
+// sendApprovalCards replies an approval card for each submitted line whose
+// ticket the ledger still shows releasable; a released, refused or lane-3
+// ticket gets none. A failed card is logged; the text reply names the
+// commands.
+func (g *Gateway) sendApprovalCards(ctx context.Context, id string, p Project, submitted []string) {
+	if p.Ledger == nil {
+		return
+	}
+	for _, line := range submitted {
+		ticket, _, _ := strings.Cut(line, " ")
+		card, ok := g.approvalCard(ctx, p, ticket)
+		if !ok {
 			continue
 		}
-		card := feishu.IntakeCard{Ticket: t.Metadata.Identifier, Title: t.Title, URL: t.URL, Lane: pending[i].Lane, ScopeFiles: len(strings.Fields(pending[i].Scope)), Approvers: g.approvers}
-		if err := g.replyCard(ctx, id, card.JSON()); err != nil {
-			fmt.Fprintf(os.Stderr, "intake approval card %s failed: %v\n", t.Metadata.Identifier, err)
+		if err := g.replyCard(ctx, id, card); err != nil {
+			fmt.Fprintf(os.Stderr, "intake approval card %s failed: %v\n", ticket, err)
 		}
 	}
+}
+
+// approvalCard renders ticket's card when review.check lets 批准 apply now,
+// with the lane and SCOPE file count from the current checkout.
+func (g *Gateway) approvalCard(ctx context.Context, p Project, ticket string) (string, bool) {
+	prefix, _, _ := strings.Cut(ticket, "-")
+	t, err := p.Ledger.Read(ctx, ticket)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "intake approval card %s read failed: %v\n", ticket, err)
+		return "", false
+	}
+	if refusal, done := newReview("批准", prefix, ticket, "").check(t, p); done || refusal != "" {
+		return "", false
+	}
+	files, err := checkoutFiles(p.Checkout)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "intake approval card %s checkout failed: %v\n", ticket, err)
+		return "", false
+	}
+	scope := faceScope(t.Description)
+	matched := 0
+	for _, f := range files {
+		if matchAny(f, scope) {
+			matched++
+		}
+	}
+	lane := predictLane(files, scope, strings.Fields(p.Lane2Globs), strings.Fields(p.Lane3Globs))
+	return feishu.IntakeCard{Ticket: ticket, Title: t.Title, URL: t.URL, Lane: lane, ScopeFiles: matched, Approvers: g.approvers}.JSON(), true
 }
 
 // selfRelease applies a requester-approver's confirm as “批准” to each
@@ -549,7 +585,7 @@ func (g *Gateway) selfRelease(ctx context.Context, p Project, requester string, 
 	if len(held) == 0 {
 		return "已提交并放行（需求人即审批人）：\n" + strings.Join(submitted, "\n")
 	}
-	return submittedReply(submitted, held, g.approvers)
+	return submittedReply(submitted, held, g.approvers) + cardHint
 }
 
 // releaseTicket returns why ticket stays unreleased, or "" once released.
