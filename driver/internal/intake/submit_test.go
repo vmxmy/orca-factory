@@ -3,6 +3,7 @@ package intake
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -134,14 +135,15 @@ func draftTicket(key, scope string, deps ...string) map[string]any {
 }
 
 type submitHarness struct {
-	g       *Gateway
-	dir     string
-	ledger  *fakeLedger
-	turns   []Turn
-	replies []string
-	targets []string
-	answers []string
-	cards   []string
+	g        *Gateway
+	dir      string
+	ledger   *fakeLedger
+	turns    []Turn
+	replies  []string
+	targets  []string
+	answers  []string
+	cards    []string
+	confirms []string
 }
 
 func newSubmitHarness(t *testing.T, ledger *fakeLedger, answers ...string) *submitHarness {
@@ -177,12 +179,17 @@ func (h *submitHarness) start(t *testing.T, p Project) {
 		h.targets = append(h.targets, id)
 		return nil
 	}
-	// Confirm cards (OF-723) go to TestIntakeConfirmCard's own recorder, so
-	// h.cards keeps counting approval cards only.
+	// Confirm cards (OF-723) go to h.confirms, so h.cards keeps counting
+	// approval cards only; a confirm card must follow a draft summary.
 	replyCard := func(_ context.Context, _, card string) error {
-		if !strings.Contains(card, feishu.ConfirmAction) {
+		if !strings.Contains(card, `"action":"`+feishu.ConfirmAction+`"`) {
 			h.cards = append(h.cards, card)
+			return nil
 		}
+		if len(h.replies) == 0 || !strings.Contains(h.replies[len(h.replies)-1], "票面摘要") {
+			t.Errorf("confirm card without a draft summary: %s", card)
+		}
+		h.confirms = append(h.confirms, card)
 		return nil
 	}
 	g, err := New(h.dir, "oc_REDACTED", "ou_BOT_REDACTED", []string{"ou_REDACTED", "ou_MEMBER"}, []string{"ou_APPROVER1", "ou_APPROVER2"}, 1, []Project{p}, p.Remote, agent, reply, noopReact, replyCard, nil)
@@ -602,30 +609,28 @@ func TestIntakeConfirmCard(t *testing.T) {
 	type sent struct{ target, card string }
 	const card = "om_REDACTED_CARD"
 	fingerprint := regexp.MustCompile(`"draft":"([0-9a-f]{12})"`)
-	setup := func(t *testing.T, thread string, approvers ...string) (*submitHarness, *[]string, *[]sent, string) {
+	setup := func(t *testing.T, thread string, approvers ...string) (*submitHarness, *[]sent, string) {
 		t.Helper()
 		h := newSubmitHarness(t, existingLedger(), draftReply(draftTicket("", "driver/internal/intake/*", "OF-12")))
 		if approvers != nil {
 			h.g.approvers = approvers
 		}
-		var cards []string
 		var updates []sent
-		h.g.replyCard = func(_ context.Context, _, c string) error { cards = append(cards, c); return nil }
 		h.g.updateCard = func(_ context.Context, id, c string) error { updates = append(updates, sent{id, c}); return nil }
 		h.open(t, thread, "网关要能提交需求")
-		if len(cards) != 1 {
-			t.Fatalf("cards after draft=%q", cards)
+		if len(h.confirms) != 1 {
+			t.Fatalf("confirm cards after draft=%q", h.confirms)
 		}
-		for _, want := range []string{"待确认", "确认提交", "intake_confirm", `"thread":"` + thread + `"`} {
-			if !strings.Contains(cards[0], want) {
-				t.Fatalf("confirm card lacks %q: %s", want, cards[0])
+		for _, want := range []string{"待确认", "确认提交", "intake_confirm", `"thread":"` + thread + `"`, "SCOPE 1 个文件"} {
+			if !strings.Contains(h.confirms[0], want) {
+				t.Fatalf("confirm card lacks %q: %s", want, h.confirms[0])
 			}
 		}
-		m := fingerprint.FindStringSubmatch(cards[0])
+		m := fingerprint.FindStringSubmatch(h.confirms[0])
 		if m == nil {
-			t.Fatalf("confirm card has no draft fingerprint: %s", cards[0])
+			t.Fatalf("confirm card has no draft fingerprint: %s", h.confirms[0])
 		}
-		return h, &cards, &updates, m[1]
+		return h, &updates, m[1]
 	}
 	press := func(t *testing.T, h *submitHarness, operator, thread, draft string) (*callback.Toast, func(context.Context) error) {
 		t.Helper()
@@ -637,7 +642,7 @@ func TestIntakeConfirmCard(t *testing.T) {
 
 	t.Run("only the requester's press on the current draft submits once", func(t *testing.T) {
 		const thread = "om_cc1"
-		h, _, updates, draft := setup(t, thread)
+		h, updates, draft := setup(t, thread)
 		if toast, begin := press(t, h, "ou_MEMBER", thread, draft); toast.Type != "error" || begin != nil || len(h.ledger.creates) != 0 {
 			t.Fatalf("member press: toast=%+v creates=%d", toast, len(h.ledger.creates))
 		}
@@ -667,11 +672,52 @@ func TestIntakeConfirmCard(t *testing.T) {
 		if len(h.ledger.creates) != 1 || len(*updates) != 2 || strings.Contains((*updates)[1].card, "intake_confirm") {
 			t.Fatalf("repeat press: creates=%d updates=%+v", len(h.ledger.creates), *updates)
 		}
+
+		// Another approver releases OF-101; the requester's next press
+		// settles the card from the ledger as released.
+		if _, err := h.ledger.UpdateIssue(context.Background(), "OF-101", "", []string{readyForAgent}, nil); err != nil {
+			t.Fatal(err)
+		}
+		_, begin = press(t, h, "ou_REDACTED", thread, draft)
+		if begin == nil {
+			t.Fatal("press after release has no deferred work")
+		}
+		if err := begin(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if len(h.ledger.creates) != 1 || len(*updates) != 3 || !strings.Contains((*updates)[2].card, "已提交并放行") {
+			t.Fatalf("press after release: creates=%d updates=%+v", len(h.ledger.creates), *updates)
+		}
+	})
+
+	t.Run("a requester removed from the user list cannot press", func(t *testing.T) {
+		const thread = "om_cc3"
+		h, _, draft := setup(t, thread)
+		h.g.users = []string{"ou_MEMBER"}
+		if toast, begin := press(t, h, "ou_REDACTED", thread, draft); toast.Type != "error" || begin != nil || len(h.ledger.creates) != 0 {
+			t.Fatalf("removed requester press: toast=%+v creates=%d", toast, len(h.ledger.creates))
+		}
+	})
+
+	t.Run("a failed text reply still settles the card", func(t *testing.T) {
+		const thread = "om_cc4"
+		h, updates, draft := setup(t, thread)
+		h.g.reply = func(context.Context, string, string) error { return errors.New("send failed") }
+		_, begin := press(t, h, "ou_REDACTED", thread, draft)
+		if begin == nil {
+			t.Fatal("requester press has no deferred work")
+		}
+		if err := begin(context.Background()); err == nil {
+			t.Fatal("failed reply was not returned")
+		}
+		if len(h.ledger.creates) != 1 || len(*updates) != 1 || !strings.Contains((*updates)[0].card, "已提交") || strings.Contains((*updates)[0].card, "intake_confirm") {
+			t.Fatalf("creates=%d updates=%+v", len(h.ledger.creates), *updates)
+		}
 	})
 
 	t.Run("a requester who is an approver submits and releases", func(t *testing.T) {
 		const thread = "om_cc2"
-		h, _, updates, draft := setup(t, thread, "ou_REDACTED", "ou_APPROVER1")
+		h, updates, draft := setup(t, thread, "ou_REDACTED", "ou_APPROVER1")
 		_, begin := press(t, h, "ou_REDACTED", thread, draft)
 		if begin == nil {
 			t.Fatal("requester press has no deferred work")

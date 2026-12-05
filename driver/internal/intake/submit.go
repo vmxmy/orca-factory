@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -93,6 +94,7 @@ type PendingTicket struct {
 	Check       string   `json:"check"`
 	Estimate    float64  `json:"estimate"`
 	Lane        int      `json:"lane"`
+	ScopeFiles  int      `json:"scope_files"`
 	Blockers    []string `json:"blockers"`
 	Related     []string `json:"related"`
 }
@@ -170,8 +172,14 @@ func validateDraft(ctx context.Context, p Project, thread, requester, answer str
 			}
 		}
 		lane := predictLane(files, scope, strings.Fields(p.Lane2Globs), strings.Fields(p.Lane3Globs))
+		scopeFiles := 0
+		for _, f := range files {
+			if matchAny(f, scope) {
+				scopeFiles++
+			}
+		}
 		out = append(out, PendingTicket{Key: d.Key, Title: strings.TrimSpace(d.Title), Description: ticketFace(d, lane, thread, requester), Scope: strings.Join(scope, " "), Check: strings.TrimSpace(d.Check),
-			Estimate: d.Estimate, Lane: lane, Blockers: nonEmpty(blockers), Related: nonEmpty(d.Related)})
+			Estimate: d.Estimate, Lane: lane, ScopeFiles: scopeFiles, Blockers: nonEmpty(blockers), Related: nonEmpty(d.Related)})
 	}
 	if len(problems) > 0 {
 		return nil, problems
@@ -535,29 +543,15 @@ func draftFingerprint(draft []PendingTicket) string {
 	return hex.EncodeToString(sum[:])[:12]
 }
 
-// confirmCard renders the confirm card for a validated draft; "" when the
-// checkout cannot be read to count SCOPE files, since the summary already
-// names the text command.
-func confirmCard(p Project, thread string, draft []PendingTicket) string {
-	files, err := checkoutFiles(p.Checkout)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "intake confirm card for thread %s: checkout failed: %v\n", thread, err)
-		return ""
-	}
+// confirmCard renders the confirm card for a validated draft.
+func confirmCard(thread string, draft []PendingTicket) string {
 	tickets := make([]feishu.ConfirmTicket, 0, len(draft))
 	for _, t := range draft {
-		scope := strings.Fields(t.Scope)
-		matched := 0
-		for _, f := range files {
-			if matchAny(f, scope) {
-				matched++
-			}
-		}
 		deps := "无"
 		if len(t.Blockers) > 0 {
 			deps = strings.Join(t.Blockers, ", ")
 		}
-		tickets = append(tickets, feishu.ConfirmTicket{Title: t.Title, Deps: deps, Lane: t.Lane, ScopeFiles: matched})
+		tickets = append(tickets, feishu.ConfirmTicket{Title: t.Title, Deps: deps, Lane: t.Lane, ScopeFiles: t.ScopeFiles})
 	}
 	return feishu.ConfirmCard(thread, draftFingerprint(draft), tickets)
 }
@@ -568,7 +562,11 @@ func isConfirmAction(event *callback.CardActionTriggerEvent) bool {
 
 // handleConfirmAction answers a confirm card press with a toast. The submit
 // runs afterwards under the thread lock, rechecked there, through the same
-// path as “确认提交”, and then settles the card.
+// path as “确认提交”, and then settles the card even when the text reply
+// failed. The callback reads the local session file because refusing a
+// non-requester or a stale card with an error toast needs Requester and the
+// current Draft, as the project picker's callback does; it never touches the
+// ledger or sends anything.
 func (g *Gateway) handleConfirmAction(event *callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, func(context.Context) error) {
 	e := event.Event
 	thread, _ := e.Action.Value[feishu.ConfirmThreadKey].(string)
@@ -595,7 +593,7 @@ func (g *Gateway) handleConfirmAction(event *callback.CardActionTriggerEvent) (*
 			return err
 		}
 		submitted, released, err := g.submitConfirmed(ctx, card, thread, path, session, operator)
-		if err != nil || submitted == nil {
+		if submitted == nil {
 			return err
 		}
 		tickets := make([]string, 0, len(submitted))
@@ -603,13 +601,34 @@ func (g *Gateway) handleConfirmAction(event *callback.CardActionTriggerEvent) (*
 			ticket, _, _ := strings.Cut(line, " ")
 			tickets = append(tickets, ticket)
 		}
-		return g.updateCard(ctx, card, feishu.ConfirmedCard(tickets, released))
+		if !released {
+			released = allReleased(ctx, g.project(session.Project).Ledger, tickets)
+		}
+		return errors.Join(err, g.updateCard(ctx, card, feishu.ConfirmedCard(tickets, released)))
 	}
+}
+
+// allReleased reports whether the ledger shows every ticket with
+// ready-for-agent; a missing ledger or a failed read counts as not released.
+func allReleased(ctx context.Context, ledger Ledger, tickets []string) bool {
+	if ledger == nil {
+		return false
+	}
+	for _, ticket := range tickets {
+		t, err := ledger.Read(ctx, ticket)
+		if err != nil || !slices.ContainsFunc(t.Labels.Nodes, func(l task.NamedID) bool { return l.Name == readyForAgent }) {
+			return false
+		}
+	}
+	return true
 }
 
 // confirmRefusal returns why operator's press on the card for draft must
 // not submit the thread at path, or "".
 func (g *Gateway) confirmRefusal(path, operator, draft string) string {
+	if !slices.Contains(g.users, operator) {
+		return deniedReply
+	}
 	session, resume, err := readSession(path)
 	switch {
 	case err != nil:
@@ -812,7 +831,7 @@ func (g *Gateway) reviewDraft(ctx context.Context, thread string, session Sessio
 		tickets, problems := validateDraft(ctx, p, thread, session.Requester, answer)
 		if problems == nil {
 			session.State, session.Draft = AwaitingConfirm, tickets
-			return draftSummary(answer, tickets), confirmCard(p, thread, tickets), session, nil
+			return draftSummary(answer, tickets), confirmCard(thread, tickets), session, nil
 		}
 		if attempt == draftCorrections {
 			fmt.Fprintf(os.Stderr, "intake draft rejected for thread %s after %d corrections\n", thread, attempt)
