@@ -593,9 +593,9 @@ func readSession(path string) (Session, bool, error) {
 	return s, true, nil
 }
 
-// promptText is the message text with this bot's mention removed and other
-// mentions shown by name; non-text messages yield "".
-func promptText(m *im.EventMessage) string {
+// contentText is a text message's raw text, mention keys such as "@_user_1"
+// included; non-text messages and invalid content yield "".
+func contentText(m *im.EventMessage) string {
 	if value(m.MessageType) != "text" {
 		return ""
 	}
@@ -605,7 +605,13 @@ func promptText(m *im.EventMessage) string {
 	if json.Unmarshal([]byte(value(m.Content)), &content) != nil {
 		return ""
 	}
-	text := content.Text
+	return content.Text
+}
+
+// promptText is the message text with this bot's mention removed and other
+// mentions shown by name; non-text messages yield "".
+func promptText(m *im.EventMessage) string {
+	text := contentText(m)
 	for _, mention := range m.Mentions {
 		if mention == nil || value(mention.Key) == "" {
 			continue

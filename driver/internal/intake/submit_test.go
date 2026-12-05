@@ -501,6 +501,44 @@ func TestSubmittedThreadBareApproval(t *testing.T) {
 		t.Fatalf("@ bot: ledger written: events=%v updates=%+v", h.ledger.events, h.ledger.updates)
 	}
 
+	// wang copies the recorded bot mention, Id included, into a real
+	// mention of 小王 under key.
+	wang := func(bot *im.MentionEvent, key string) *im.MentionEvent {
+		m, id := *bot, *bot.Id
+		id.OpenId = ptr("ou_WANG")
+		m.Key, m.MentionedType, m.Name, m.Id = ptr(key), ptr("user"), ptr("小王"), &id
+		return &m
+	}
+	atReply := func(id, text string) *im.P2MessageReceiveV1 {
+		event := recordedEvent(t, "bot-event-thread-at-reply")
+		event.Event.Message.MessageId = ptr(id)
+		event.Event.Message.RootId = ptr("om_bare1")
+		event.Event.Sender.SenderId.OpenId = ptr("ou_APPROVER1")
+		event.Event.Message.Content = ptr(`{"text":"` + text + `"}`)
+		return event
+	}
+	botAndWang := atReply("om_bare_at_wang", "@_user_1 @_user_2 放行")
+	botAndWang.Event.Message.Mentions = append(botAndWang.Event.Message.Mentions, wang(botAndWang.Event.Message.Mentions[0], "@_user_2"))
+	wangOnly := atReply("om_bare_wang", "@_user_1 放行！")
+	wangOnly.Event.Message.Mentions[0] = wang(wangOnly.Event.Message.Mentions[0], "@_user_1")
+	for _, event := range []*im.P2MessageReceiveV1{botAndWang, wangOnly} {
+		cards, replies := len(h.cards), len(h.replies)
+		h.handle(t, event)
+		if len(h.turns) != turns || len(h.cards) != cards+1 || !strings.Contains(h.cards[cards], "待审批 OF-101") || len(h.replies) != replies+1 || !strings.Contains(h.lastReply(t), "批准 OF-101") {
+			t.Fatalf("%s: turns=%d cards=%q replies=%q", *event.Event.Message.MessageId, len(h.turns), h.cards, h.replies)
+		}
+		if len(h.ledger.events["canon-1"]) != events || len(h.ledger.updates) != updates {
+			t.Fatalf("%s: ledger written: events=%v updates=%+v", *event.Event.Message.MessageId, h.ledger.events, h.ledger.updates)
+		}
+	}
+	sameName := atReply("om_bare_wang_text", "@_user_1 放行 @小王")
+	sameName.Event.Message.Mentions[0] = wang(sameName.Event.Message.Mentions[0], "@_user_1")
+	sent := len(h.cards) + len(h.replies)
+	h.handle(t, sameName)
+	if len(h.cards)+len(h.replies) != sent || len(h.turns) != turns {
+		t.Fatalf("same-name @ text: cards=%q replies=%q turns=%d", h.cards, h.replies, len(h.turns))
+	}
+
 	cards, replies := len(h.cards), len(h.replies)
 	h.say(t, "om_bare1", "om_bare_at", "ou_APPROVER1", "放行 @TODO待讨论")
 	if len(h.cards) != cards || len(h.replies) != replies || len(h.turns) != turns {
@@ -526,13 +564,13 @@ func TestSubmittedThreadBareApproval(t *testing.T) {
 
 	h.say(t, "om_bare1", "om_bare_a2", "ou_APPROVER1", "批准 OF-101")
 	h.say(t, "om_bare1", "om_bare_a3", "ou_APPROVER1", "同意")
-	if reply := h.lastReply(t); !strings.Contains(reply, "OF-101 已放行") || len(h.cards) != 3 {
+	if reply := h.lastReply(t); !strings.Contains(reply, "OF-101 已放行") || len(h.cards) != 5 {
 		t.Fatalf("reply=%q cards=%d", reply, len(h.cards))
 	}
 
 	h.ledger.tasks[slices.IndexFunc(h.ledger.tasks, func(t issues.Task) bool { return t.Metadata.Identifier == "OF-101" })].Description = "标记被编辑掉"
 	h.say(t, "om_bare1", "om_bare_a5", "ou_APPROVER1", "通过")
-	if reply := h.lastReply(t); !strings.Contains(reply, "OF-101 已放行") || strings.Contains(reply, "不是需求助手提交的票") || len(h.cards) != 3 {
+	if reply := h.lastReply(t); !strings.Contains(reply, "OF-101 已放行") || strings.Contains(reply, "不是需求助手提交的票") || len(h.cards) != 5 {
 		t.Fatalf("released without marker: reply=%q cards=%d", reply, len(h.cards))
 	}
 

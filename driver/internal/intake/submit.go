@@ -541,11 +541,12 @@ var bareApprovalWords = []string{"放行", "批准", "同意", "通过", "同意
 
 // bareApproval reports whether an approver's thread reply is a bare
 // approval word in a submitted thread, returning that thread's session.
-// Only this bot's @ is removed (promptText); any other @ text stays, so such
-// a reply is not a bare approval.
+// Every real mention, the bot's or a person's, is removed by its key in
+// m.Mentions (bareText); hand-typed @ text is not in m.Mentions and stays,
+// so such a reply is not a bare approval.
 func (g *Gateway) bareApproval(m *im.EventMessage, sender string) (Session, bool, error) {
 	thread := value(m.RootId)
-	text := strings.TrimRight(strings.TrimSpace(promptText(m)), bareApprovalTrailer)
+	text := bareText(m)
 	if value(m.ThreadId) == "" || !threadRoot.MatchString(thread) || !slices.Contains(g.approvers, sender) || !slices.Contains(bareApprovalWords, text) {
 		return Session{}, false, nil
 	}
@@ -554,6 +555,24 @@ func (g *Gateway) bareApproval(m *im.EventMessage, sender string) (Session, bool
 		return Session{}, false, err
 	}
 	return session, true, nil
+}
+
+// bareText is the raw message text with each m.Mentions key deleted, longest
+// first so "@_user_1" never cuts into "@_user_10", then trimmed of spaces and
+// a trailing bareApprovalTrailer.
+func bareText(m *im.EventMessage) string {
+	var keys []string
+	for _, mention := range m.Mentions {
+		if mention != nil && value(mention.Key) != "" {
+			keys = append(keys, value(mention.Key))
+		}
+	}
+	slices.SortFunc(keys, func(a, b string) int { return len(b) - len(a) })
+	text := contentText(m)
+	for _, key := range keys {
+		text = strings.ReplaceAll(text, key, "")
+	}
+	return strings.TrimRight(strings.TrimSpace(text), bareApprovalTrailer)
 }
 
 // remindApproval answers a bare approval: it never writes the ledger, only
