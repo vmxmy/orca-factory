@@ -40,8 +40,12 @@ func toast(kind, content string) *callback.CardActionTriggerResponse {
 // press (OF-50) goes to handleOnboardAction instead, and an enable button
 // press (OF-54) goes to handleEnableAction, a human-ticket card press
 // (OF-354) goes to handleHumanAction, and an intake approval card press
-// (OF-721) goes to handleIntakeAction.
+// (OF-721) goes to handleIntakeAction, and a confirm card press (OF-723)
+// goes to handleConfirmAction.
 func (g *Gateway) HandleCardAction(event *callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, func(context.Context) error) {
+	if isConfirmAction(event) {
+		return g.handleConfirmAction(event)
+	}
 	if isIntakeAction(event) {
 		return g.handleIntakeAction(event)
 	}
