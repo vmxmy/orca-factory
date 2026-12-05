@@ -541,8 +541,8 @@ var bareApprovalWords = []string{"放行", "批准", "同意", "通过", "同意
 
 // bareApproval reports whether an approver's thread reply is a bare
 // approval word in a submitted thread, returning that thread's session.
-// Every real mention, the bot's or a person's, is removed by its key in
-// m.Mentions (bareText); hand-typed @ text is not in m.Mentions and stays,
+// Every real mention, the bot's or a person's, is removed once by its key in
+// m.Mentions (bareText); hand-typed @ text, a copied key included, stays,
 // so such a reply is not a bare approval.
 func (g *Gateway) bareApproval(m *im.EventMessage, sender string) (Session, bool, error) {
 	thread := value(m.RootId)
@@ -557,9 +557,10 @@ func (g *Gateway) bareApproval(m *im.EventMessage, sender string) (Session, bool
 	return session, true, nil
 }
 
-// bareText is the raw message text with each m.Mentions key deleted, longest
-// first so "@_user_1" never cuts into "@_user_10", then trimmed of spaces and
-// a trailing bareApprovalTrailer.
+// bareText is the raw message text with each m.Mentions key deleted once per
+// mention, longest first so "@_user_1" never cuts into "@_user_10", then
+// trimmed of spaces and a trailing bareApprovalTrailer. A hand-typed copy of
+// a key outlives its single deletion and keeps the text off the word list.
 func bareText(m *im.EventMessage) string {
 	var keys []string
 	for _, mention := range m.Mentions {
@@ -570,7 +571,7 @@ func bareText(m *im.EventMessage) string {
 	slices.SortFunc(keys, func(a, b string) int { return len(b) - len(a) })
 	text := contentText(m)
 	for _, key := range keys {
-		text = strings.ReplaceAll(text, key, "")
+		text = strings.Replace(text, key, "", 1)
 	}
 	return strings.TrimRight(strings.TrimSpace(text), bareApprovalTrailer)
 }

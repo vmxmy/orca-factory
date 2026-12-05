@@ -533,10 +533,14 @@ func TestSubmittedThreadBareApproval(t *testing.T) {
 	}
 	sameName := atReply("om_bare_wang_text", "@_user_1 放行 @小王")
 	sameName.Event.Message.Mentions[0] = wang(sameName.Event.Message.Mentions[0], "@_user_1")
-	sent := len(h.cards) + len(h.replies)
-	h.handle(t, sameName)
-	if len(h.cards)+len(h.replies) != sent || len(h.turns) != turns {
-		t.Fatalf("same-name @ text: cards=%q replies=%q turns=%d", h.cards, h.replies, len(h.turns))
+	sameKey := atReply("om_bare_key_text", "@_user_1 @_user_1 放行")
+	sameKey.Event.Message.Mentions[0] = wang(sameKey.Event.Message.Mentions[0], "@_user_1")
+	for _, event := range []*im.P2MessageReceiveV1{sameName, sameKey} {
+		sent := len(h.cards) + len(h.replies)
+		h.handle(t, event)
+		if len(h.cards)+len(h.replies) != sent || len(h.turns) != turns {
+			t.Fatalf("%s: hand-typed @ text: cards=%q replies=%q turns=%d", *event.Event.Message.MessageId, h.cards, h.replies, len(h.turns))
+		}
 	}
 
 	cards, replies := len(h.cards), len(h.replies)
