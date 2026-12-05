@@ -438,12 +438,12 @@ func (g *Gateway) respond(ctx context.Context, id, thread, path string, session 
 		}
 	}
 	turnPrompt := label + " " + prompt
-	if session.State == Submitted {
-		turnPrompt = submittedStatus(session.Submitted) + "\n" + turnPrompt
-	}
 	callResume := resume && session.PendingSummary == ""
 	if session.PendingSummary != "" {
 		turnPrompt = session.PendingSummary + "\n\n" + turnPrompt
+	}
+	if session.State == Submitted {
+		turnPrompt = submittedStatus(session.Submitted) + "\n" + turnPrompt
 	}
 	answer, err := g.agent(ctx, Turn{Session: session.ID, Resume: callResume, Prompt: turnPrompt, Project: g.project(session.Project)})
 	<-g.slots

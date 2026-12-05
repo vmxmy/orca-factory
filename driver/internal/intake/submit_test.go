@@ -485,15 +485,39 @@ func TestSubmittedThreadBareApproval(t *testing.T) {
 		t.Fatalf("ledger written: events=%v updates=%+v", h.ledger.events, h.ledger.updates)
 	}
 
+	cards, replies := len(h.cards), len(h.replies)
+	h.say(t, "om_bare1", "om_bare_at", "ou_APPROVER1", "放行 @TODO待讨论")
+	if len(h.cards) != cards || len(h.replies) != replies || len(h.turns) != turns {
+		t.Fatalf("unmentioned @ text: cards=%d replies=%q turns=%d", len(h.cards), h.replies, len(h.turns))
+	}
+
+	path := filepath.Join(h.dir, "om_bare1.json")
+	session, _, err := readSession(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.PendingSummary = "摘要X"
+	if err := writeJSON(path, session); err != nil {
+		t.Fatal(err)
+	}
 	h.say(t, "om_bare1", "om_bare_r1", "ou_REDACTED", "放行")
-	if len(h.turns) != turns+1 || !strings.Contains(h.turns[turns].Prompt, "[网关] 本话题已提交") || !strings.Contains(h.turns[turns].Prompt, "OF-101") {
+	if len(h.turns) != turns+1 {
 		t.Fatalf("turns=%+v", h.turns)
+	}
+	if prompt := h.turns[turns].Prompt; !strings.HasPrefix(prompt, "[网关] 本话题已提交") || !strings.Contains(prompt, "摘要X") || !strings.Contains(prompt, "OF-101") {
+		t.Fatalf("prompt=%q", prompt)
 	}
 
 	h.say(t, "om_bare1", "om_bare_a2", "ou_APPROVER1", "批准 OF-101")
 	h.say(t, "om_bare1", "om_bare_a3", "ou_APPROVER1", "同意")
 	if reply := h.lastReply(t); !strings.Contains(reply, "OF-101 已放行") || len(h.cards) != 2 {
 		t.Fatalf("reply=%q cards=%d", reply, len(h.cards))
+	}
+
+	h.ledger.tasks[slices.IndexFunc(h.ledger.tasks, func(t issues.Task) bool { return t.Metadata.Identifier == "OF-101" })].Description = "标记被编辑掉"
+	h.say(t, "om_bare1", "om_bare_a5", "ou_APPROVER1", "通过")
+	if reply := h.lastReply(t); !strings.Contains(reply, "OF-101 已放行") || strings.Contains(reply, "不是需求助手提交的票") || len(h.cards) != 2 {
+		t.Fatalf("released without marker: reply=%q cards=%d", reply, len(h.cards))
 	}
 
 	h.answers = append(h.answers, draftReply(draftTicket("", "driver/internal/intake/*")), "收到")
