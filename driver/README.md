@@ -740,7 +740,7 @@ Claude 的 `reviewer` 和 `reviewer_small` 探测使用执行器启动 reviewer 
 
 doctor 跨仓库按 `agent:model` 和端点（二进制、代理、凭证、环境隔离）去重。在首个需要该组合的项目中发送一次 `Reply with exactly: ok`，因此同一模型的继承端点、reviewer 代理和 intake 各探测一次。冷却期内也照常探测，各角色显示本轮对应端点的结果；本轮未能确认（`unknown`）而该模型仍在冷却时，显示登记的不可用状态。各行按本轮开始时的登记判定，之后才写入登记，`watch --dry-run` 与实际巡检判定一致。整批探测并发执行，共用本批 agent 中最大的 `probe_timeout`（默认 120 秒，上限 240 秒），并受 doctor 的 5 分钟总期限约束。Codex 使用 `exec`、`model_reasoning_effort=low`、`--sandbox read-only` 和 `--ephemeral`，不留会话文件。Claude 使用 `-p` 和 `--restricted`，忽略用户、项目和本地 settings 及其 hooks，并禁用工具、斜杠命令、MCP 配置自动加载和会话持久化。空模型名使用 CLI 默认模型。
 
-成功退出且回复恰为 `ok` 时记为 `ok`。以 `You've hit your … limit` 开头、在 `limit` 后结束或接 `·` 的 Claude 额度耗尽提示行（探测超时时须带 `· resets`；Codex 短句先于超时判定）和 Codex 录制样本中的 ChatGPT 账号不支持短句记为 `unavailable`。Claude 的重置提示按指定时区与观察年份解析，十二月收到的一月重置提示使用下一年。缺少有效的未来重置时间时冷却 30 分钟。超时、其他命令失败或无法识别的回复记为 `unknown`。
+成功退出且回复恰为 `ok` 时记为 `ok`。以 `You've hit your … limit` 开头、在 `limit` 后结束或接 `·` 的 Claude 额度耗尽提示行（探测超时时须带 `· resets`；Codex 短句先于超时判定）、Codex 录制样本中的 ChatGPT 账号不支持短句，以及 Claude 登录失效（行首只有符号或空白，接 `Failed to authenticate:` 或 `Failed to authenticate.` 再接 `OAuth`、`API Error: 401`，或整行为 `Login expired · Please run /login`；探测超时也算）记为 `unavailable`，原因码 `login_required`。Claude 的重置提示按指定时区与观察年份解析，十二月收到的一月重置提示使用下一年。缺少有效的未来重置时间时冷却 30 分钟。超时、其他命令失败或无法识别的回复记为 `unknown`。
 
 `doctor` 和 `watch` 按 `agent:model` 合并本轮端点结果，同一模型的不同 effort 共用记录。任一端点不可用就记为 `unavailable`（多个端点不可用时取最晚的冷却截止时间），否则有端点未确认就记为 `unknown`，全部成功才记为 `ok`。`unknown` 不覆盖未到期的 `unavailable`，新的 `unavailable` 不缩短未到期的冷却，`ok` 会结束冷却。报告和登记都省略代理地址与凭证。冷却期供派工选择使用。
 
@@ -768,7 +768,7 @@ doctor 跨仓库按 `agent:model` 和端点（二进制、代理、凭证、环�
 
 ### 运行中的模型错误（OF-594）
 
-模型额度用尽或模型不存在是模型的问题，不是票的问题，不消耗票的预算。driver 按下表在运行中识别这两类错误（分类同 `modelhealth.Classify`：Claude 额度提示行、codex `not supported when using Codex with a ChatGPT account`），把该模型登记为不可用，再换候选：
+模型额度用尽、模型不存在或 Claude 登录失效是模型的问题，不是票的问题，不消耗票的预算。driver 按下表在运行中识别这三类错误（分类同 `modelhealth.Classify`：Claude 额度提示行、codex `not supported when using Codex with a ChatGPT account`、Claude 登录失效行），把该模型登记为不可用，再换候选：
 
 | 角色 | 识别时机 | 处理 |
 | --- | --- | --- |

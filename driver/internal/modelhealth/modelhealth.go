@@ -50,6 +50,11 @@ var (
 	usageLimitReset = regexp.MustCompile(`(?im)^\W*you['’]ve hit your [^\n]*\blimit[ \t]*·[ \t]*resets\b`)
 )
 
+// loginRequired matches Claude's own authentication failure lines: the -p
+// error and the interactive notice. The leading run may hold only symbols and
+// spaces, so an agent quoting the notice inside a sentence does not match.
+var loginRequired = regexp.MustCompile(`(?im)^[^\p{L}\p{N}\n]*(?:failed to authenticate[.:][ \t]*(?:oauth|api error: 401)\b|login expired[ \t]*·[ \t]*please run /login[ \t]*$)`)
+
 var resetDate = regexp.MustCompile(`resets ([A-Z][a-z]{2} [0-9]{1,2}), ([0-9]{1,2}(?::[0-9]{2})?[ap]m) \(([^)]+)\)`)
 
 // Classify retains only reason codes, never raw provider output.
@@ -59,6 +64,8 @@ func Classify(ref Ref, output string, err error, now time.Time) Status {
 	switch {
 	case strings.Contains(lower, "not supported when using codex with a chatgpt account"):
 		s.State, s.Reason = Unavailable, "model_not_supported"
+	case loginRequired.MatchString(output):
+		s.State, s.Reason = Unavailable, "login_required"
 	case errors.Is(err, context.DeadlineExceeded) && !usageLimitReset.MatchString(output):
 		s.Reason = "timeout"
 	case usageLimit.MatchString(output):
