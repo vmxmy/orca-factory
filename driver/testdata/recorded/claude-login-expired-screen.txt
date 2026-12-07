@@ -1,0 +1,9 @@
+∷ Login expired · Please run /login
+∷ Claude resuming /loop wakeup (Dec 7 9:49pm)
+∷ Login expired · Please run /login
+∷ Claude resuming /loop wakeup (Dec 7 10:10pm)
+∷ Login expired · Please run /login
+────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle)

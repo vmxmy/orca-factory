@@ -1032,7 +1032,7 @@ func (e *Executor) stopModelUnavailable(ctx context.Context, c Config, cp checkp
 }
 
 // modelReport reads the worker's screen. When it shows the launched model's
-// limit or an unsupported model, it records the model and returns the report
+// limit, an unsupported model or a Claude login failure, it records the model and returns the report
 // that redoes the brief on the tier's next available candidate, or parks the
 // ticket when none remains; otherwise nil.
 func (e *Executor) modelReport(ctx context.Context, c Config, cp checkpoint, dispatch string) *orca.WorkerReport {
