@@ -636,11 +636,40 @@ type doctorLedgerTicket struct {
 	Headroom   int    `json:"headroom"`
 }
 
-func (p doctorProbe) ledgerTickets(ctx context.Context, project projects.Project) ([]doctorLedgerTicket, error) {
-	ledger, err := p.ledger(ctx, project)
-	if err != nil {
-		return nil, errors.New("无法连接票据主账本")
+// doctorEventCapacity is the Feishu ledger's 事件 table row probe; other
+// backends have no row limit and skip it.
+type doctorEventCapacity interface {
+	Base() string
+	EventRowsAtLeast(context.Context, int) (bool, error)
+}
+
+// doctorEventRowThresholds are probed in order; each threshold maps to the
+// status and reason it reports once the 事件 table holds that many rows.
+var doctorEventRowThresholds = []struct {
+	rows   int
+	status string
+	reason string
+}{
+	{18000, healthWarn, "「事件」表已有至少 18000 行，上限 20000"},
+	{19500, healthFail, "「事件」表已有至少 19500 行，上限 20000，需归档已关闭票的事件"},
+	{issues.FeishuEventRowLimit, healthFail, "「事件」表已满 20000 行，新事件全部写入失败"},
+}
+
+// eventRowsAtLeast returns the highest threshold the 事件 table reaches, and
+// 0 below the first one.
+func eventRowsAtLeast(ctx context.Context, capacity doctorEventCapacity) (int, error) {
+	reached := 0
+	for _, threshold := range doctorEventRowThresholds {
+		ok, err := capacity.EventRowsAtLeast(ctx, threshold.rows)
+		if err != nil || !ok {
+			return reached, err
+		}
+		reached = threshold.rows
 	}
+	return reached, nil
+}
+
+func ledgerTickets(ctx context.Context, project projects.Project, ledger doctorLedger) ([]doctorLedgerTicket, error) {
 	tasks, err := ledger.List(ctx)
 	if err != nil {
 		return nil, errors.New("读取票据失败")
@@ -669,10 +698,29 @@ func (p doctorProbe) ledgerTickets(ctx context.Context, project projects.Project
 
 func (p doctorProbe) checkLedger(ctx context.Context, eligible []projects.Project) healthCheck {
 	rows, statuses, problems := []doctorLedgerTicket{}, []string{healthOK}, []string{}
+	probedBases, eventRows := map[string]bool{}, 0
 	for _, project := range eligible {
-		tickets, err := p.ledgerTickets(ctx, project)
+		ledger, err := p.ledger(ctx, project)
+		if err != nil {
+			return unprobed(project.Name + ": 无法连接票据主账本")
+		}
+		tickets, err := ledgerTickets(ctx, project, ledger)
 		if err != nil {
 			return unprobed(project.Name + ": " + err.Error())
+		}
+		if capacity, ok := ledger.(doctorEventCapacity); ok && !probedBases[capacity.Base()] {
+			probedBases[capacity.Base()] = true
+			reached, err := eventRowsAtLeast(ctx, capacity)
+			if err != nil {
+				return unprobed(project.Name + ": 读取「事件」表容量失败")
+			}
+			eventRows = max(eventRows, reached)
+			for _, threshold := range doctorEventRowThresholds {
+				if reached == threshold.rows {
+					statuses = append(statuses, threshold.status)
+					problems = append(problems, threshold.reason)
+				}
+			}
 		}
 		for _, t := range tickets {
 			rows = append(rows, t)
@@ -690,7 +738,7 @@ func (p doctorProbe) checkLedger(ctx context.Context, eligible []projects.Projec
 	if len(problems) > 0 {
 		reason = strings.Join(problems, "；")
 	}
-	return healthCheck{Status: worst(statuses...), Reason: reason, Details: map[string]any{"body_limit": issues.FeishuBodyRunes, "tickets": rows}}
+	return healthCheck{Status: worst(statuses...), Reason: reason, Details: map[string]any{"body_limit": issues.FeishuBodyRunes, "tickets": rows, "event_rows_at_least": eventRows, "event_row_limit": issues.FeishuEventRowLimit}}
 }
 
 type doctorLaunch struct {

@@ -6,6 +6,7 @@ package merge
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 )
@@ -450,7 +451,7 @@ func (c *Channel) Next(ctx context.Context, repo string) (result Result, resultE
 		return stale()
 	}
 	if err != nil {
-		return r, errors.New("squash merge unconfirmed")
+		return r, fmt.Errorf("squash merge unconfirmed: %w", err)
 	}
 	if sha == "" {
 		return r, errors.New("squash commit missing")
