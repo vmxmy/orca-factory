@@ -229,6 +229,7 @@ func TestPiTurnReusesProcessAcrossTurns(t *testing.T) {
 // the next turn.
 func TestPiTurnTimeoutAborts(t *testing.T) {
 	runner, logPath := piTestRunner(t, "hang")
+	runner.PiAbortGrace = 50 * time.Millisecond
 	startPiRunner(t, runner)
 	runner.Timeout = 300 * time.Millisecond
 	start := time.Now()
@@ -254,10 +255,34 @@ func TestPiTurnTimeoutAborts(t *testing.T) {
 	}
 }
 
+// The abort grace comes from the Runner; a piProc without one keeps the 2s
+// production default.
+func TestPiAbortGraceComesFromRunner(t *testing.T) {
+	runner, _ := piTestRunner(t, "ok")
+	runner.PiAbortGrace = 50 * time.Millisecond
+	startPiRunner(t, runner)
+	if _, err := runner.Turn(context.Background(), Turn{Session: "s-grace", Resume: true, Prompt: "hi"}); err != nil {
+		t.Fatal(err)
+	}
+	runner.piMu.Lock()
+	p := runner.piProcs["s-grace"]
+	runner.piMu.Unlock()
+	if p == nil {
+		t.Fatal("turn left no resident process")
+	}
+	if got := p.grace(); got != 50*time.Millisecond {
+		t.Fatalf("grace = %s, want 50ms", got)
+	}
+	if got := (&piProc{}).grace(); got != 2*time.Second {
+		t.Fatalf("default grace = %s, want 2s", got)
+	}
+}
+
 // When pi never acks the abort, the turn must kill the process group and drop
 // it, so the next turn spawns a fresh process.
 func TestPiTurnTimeoutKillsUnresponsiveProc(t *testing.T) {
 	runner, logPath := piTestRunner(t, "abort-stuck")
+	runner.PiAbortGrace = 50 * time.Millisecond
 	startPiRunner(t, runner)
 	runner.Timeout = 300 * time.Millisecond
 	if _, err := runner.Turn(context.Background(), Turn{Session: "s-kill", Resume: true, Prompt: "hang"}); err == nil {
@@ -538,6 +563,7 @@ func TestPiRecordedAbortReplayConfirmsSettled(t *testing.T) {
 // confirm the process state and must retire it.
 func TestPiRecordedAbortReplayWithoutSettled(t *testing.T) {
 	p := replayRecordedProc(t, "../../testdata/recorded/pi-rpc-abort.jsonl", map[string]bool{"agent_settled": true})
+	p.abortGrace = 50 * time.Millisecond
 	if p.waitSettledAfterAbort() {
 		t.Fatal("missing settled must not confirm")
 	}
@@ -731,6 +757,7 @@ func TestPiTurnWriteBlockedByPeerTimesOut(t *testing.T) {
 // process is in a state the next turn cannot trust: cleanup must retire it.
 func TestPiTurnDropsProcWhenSettledNeverArrives(t *testing.T) {
 	runner, logPath := piTestRunner(t, "abort-no-settled")
+	runner.PiAbortGrace = 50 * time.Millisecond
 	startPiRunner(t, runner)
 	runner.Timeout = 300 * time.Millisecond
 	if _, err := runner.Turn(context.Background(), Turn{Session: "s-noset", Resume: true, Prompt: "hang"}); err == nil {
@@ -767,7 +794,7 @@ func TestPiCleanupConfirmsLateSettled(t *testing.T) {
 // No settled within the window: the process cannot be trusted to serve the
 // next turn.
 func TestPiCleanupRejectsMissingSettled(t *testing.T) {
-	p := &piProc{events: make(chan json.RawMessage, 16), done: make(chan struct{})}
+	p := &piProc{events: make(chan json.RawMessage, 16), done: make(chan struct{}), abortGrace: 50 * time.Millisecond}
 	if p.waitSettledAfterAbort() {
 		t.Fatal("missing settled must not confirm")
 	}

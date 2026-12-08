@@ -26,8 +26,8 @@ func TestAgentCliRegistryLookupAgy(t *testing.T) {
 		ReviewArgs: []string{"--mode", "plan"}, ProbeArgs: []string{"--mode", "plan"},
 		CorrectionArgs: []string{"--mode", "accept-edits", "--add-dir", "{dir}"},
 	}
-	agentcli.Register(agentcli.Profile{Name: "first"})
-	agentcli.Register(want)
+	t.Cleanup(func() { agentcli.Configure(nil) })
+	agentcli.Configure(map[string]agentcli.Profile{"first": {}, "agy": want})
 	if !agentcli.Registered("first") {
 		t.Fatal("Register removed another profile")
 	}
@@ -383,14 +383,14 @@ func TestProbeKeepsSandboxBeforeOptionalOperand(t *testing.T) {
 }
 
 func TestLoadKeepsExplicitRegistration(t *testing.T) {
-	const name = "registered-extension"
-	agentcli.Register(agentcli.Profile{Name: name, Binary: "extension"})
+	const name = "claude"
+	t.Cleanup(func() { agentcli.Configure(nil) })
 	home := t.TempDir()
 	dir := filepath.Join(home, ".config", "orca-factory")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "driver.toml"), []byte("[agents.machine-only]\nbinary = 'machine'\n[agents.registered-extension]\nbinary = 'override'\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "driver.toml"), []byte("[agents.machine-only]\nbinary = 'machine'\n[agents.claude]\nbinary = 'override'\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := config.Load(home); err != nil {
@@ -405,7 +405,7 @@ func TestLoadKeepsExplicitRegistration(t *testing.T) {
 	if agentcli.Registered("machine-only") {
 		t.Error("reload retained a removed machine profile")
 	}
-	if p, ok := agentcli.Lookup(name); !ok || p.Executable() != "extension" {
+	if p, ok := agentcli.Lookup(name); !ok || p.Executable() != "claude" {
 		t.Fatalf("registered extension after load = %+v, %t", p, ok)
 	}
 }
@@ -546,6 +546,73 @@ func TestProfileReviewTimeout(t *testing.T) {
 			p, ok := agentcli.Lookup("slow")
 			if !ok || p.ReviewLimit() != tc.want {
 				t.Fatalf("ReviewLimit() = %v, %t; want %v", p.ReviewLimit(), ok, tc.want)
+			}
+		})
+	}
+}
+
+const mirrorDriverTOML = `[agents.claude-mirror]
+binary = "claude"
+relay = true
+unquoted_review_args = true
+extended_context = true
+probe_args = ["-p", "--model", "{model}", "--tools", "", "--permission-mode", "dontAsk", "--restricted", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"]
+review_args = ["-p", "--model", "{model}", "--effort", "{effort}", "--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk", "--restricted", "--strict-mcp-config"]
+correction_args = ["-p", "{prompt}", "--model", "{model}", "--effort", "{effort}", "--permission-mode", "acceptEdits", "--add-dir", "{dir}", "--allowedTools", "Read,Grep,Glob,Write,Edit", "--tools", "Read,Grep,Glob,Write,Edit"]
+
+[agents.codex-mirror]
+binary = "codex"
+unquoted_review_args = true
+review_prefix = "env -u ORCA_PANE_KEY -u ORCA_AGENT_HOOK_PORT -u ORCA_AGENT_HOOK_TOKEN "
+probe_args = ["exec", "-m", "{model}", "-c", "model_reasoning_effort=low", "--sandbox", "read-only", "--ephemeral"]
+review_args = ["exec", "-m", "{model}", "-c", "model_reasoning_effort={effort}", "--sandbox", "read-only", "-"]
+correction_args = ["exec", "--model", "{model}", "-c", "model_reasoning_effort={effort}", "--sandbox", "workspace-write", "--add-dir", "{dir}", "--ephemeral", "-"]
+`
+
+func TestTOMLProfileMatchesBuiltin(t *testing.T) {
+	t.Cleanup(func() { agentcli.Configure(nil) })
+	home := t.TempDir()
+	dir := filepath.Join(home, ".config", "orca-factory")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "driver.toml"), []byte(mirrorDriverTOML), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.Load(home); err != nil {
+		t.Fatal(err)
+	}
+	for builtin, mirror := range map[string]string{"claude": "claude-mirror", "codex": "codex-mirror"} {
+		t.Run(builtin, func(t *testing.T) {
+			want, ok := agentcli.Lookup(builtin)
+			got, mirrored := agentcli.Lookup(mirror)
+			if !ok || !mirrored {
+				t.Fatalf("Lookup: %s %t, %s %t", builtin, ok, mirror, mirrored)
+			}
+			if got.Executable() != want.Executable() || got.ProbeLimit() != want.ProbeLimit() || got.ReviewLimit() != want.ReviewLimit() || got.CorrectionStdin() != want.CorrectionStdin() || got.InheritEnv("ANTHROPIC_BASE_URL") != want.InheritEnv("ANTHROPIC_BASE_URL") {
+				t.Errorf("profile capabilities differ: %+v; want %+v", got, want)
+			}
+			for _, model := range []string{"chosen", "", "opus[1m]", "model$", "model$[v2"} {
+				for _, effort := range []string{"high", "", "high]"} {
+					if g, w := got.ProbeArgv(model, effort, "Reply with exactly: ok"), want.ProbeArgv(model, effort, "Reply with exactly: ok"); !slices.Equal(g, w) {
+						t.Errorf("ProbeArgv(%q, %q) = %q; want %q", model, effort, g, w)
+					}
+					if g, w := got.CorrectionArgv(model, effort, "prompt", "/work"), want.CorrectionArgv(model, effort, "prompt", "/work"); !slices.Equal(g, w) {
+						t.Errorf("CorrectionArgv(%q, %q) = %q; want %q", model, effort, g, w)
+					}
+					command := want.ReviewerCommand(model, effort)
+					if g := got.ReviewerCommand(model, effort); g != command {
+						t.Errorf("ReviewerCommand(%q, %q) = %q; want %q", model, effort, g, command)
+					}
+					if g, w := got.LiteralReviewerArgv(model, effort), want.LiteralReviewerArgv(model, effort); !slices.Equal(g, w) {
+						t.Errorf("LiteralReviewerArgv(%q, %q) = %q; want %q", model, effort, g, w)
+					}
+					gm, ge, gok, glit := got.MatchReviewerCommand(command)
+					wm, we, wok, wlit := want.MatchReviewerCommand(command)
+					if gm != wm || ge != we || gok != wok || glit != wlit {
+						t.Errorf("MatchReviewerCommand(%q) = %q %q %t %t; want %q %q %t %t", command, gm, ge, gok, glit, wm, we, wok, wlit)
+					}
+				}
 			}
 		})
 	}

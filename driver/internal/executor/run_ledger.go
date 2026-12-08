@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"sort"
 	"strings"
 	"time"
 
@@ -100,21 +99,4 @@ func ledgerRowMatches(body, ticket string, started time.Time) bool {
 	}
 	at, err := time.Parse(time.RFC3339Nano, fmt.Sprintf("%v", row["started_at"]))
 	return err == nil && at.Equal(started)
-}
-
-// StageSecsFromDurations builds the stage_secs map from per-phase durations.
-func StageSecsFromDurations(durations map[string]time.Duration) map[string]int {
-	if len(durations) == 0 {
-		return nil
-	}
-	out := map[string]int{}
-	keys := make([]string, 0, len(durations))
-	for k := range durations {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		out[k] = int(durations[k].Seconds())
-	}
-	return out
 }

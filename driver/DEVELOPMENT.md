@@ -7,11 +7,11 @@
 | `make build` | 构建所有 driver 包，不安装或重启服务 |
 | `make test` | gotestsum 运行一次未缓存的完整测试，输出摘要、JSON、JUnit |
 | `make vet` | `go vet ./...` |
-| `make lint` | golangci-lint，超时 5 分钟 |
+| `make lint` | 先跑 `deadcode -test ./...`，有任何输出即失败；再跑 golangci-lint，超时 5 分钟 |
 | `make race` | gotestsum 运行完整 race 检查，输出独立报告 |
 | `make vuln` | govulncheck；漏洞或扫描失败均返回非零 |
 | `make check` | 依次执行 build、vet、lint、test、race、vuln，遇失败停止 |
-| `make tools` | 安装固定版本的 gotestsum、golangci-lint、govulncheck |
+| `make tools` | 安装固定版本的 gotestsum、golangci-lint、govulncheck、deadcode |
 | `make dev-tools` | 安装版本锁文件中的全部工具 |
 
 测试相关入口默认不重跑失败测试，`-count=1` 禁用测试结果缓存。聚焦单个包或测试时使用：
