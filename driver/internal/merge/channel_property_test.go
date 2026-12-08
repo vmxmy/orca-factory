@@ -357,18 +357,34 @@ func runWorld(t *testing.T, w world) []string {
 	preSquash := w.preSquash()
 	ctx := context.Background()
 	outcome, calls, lastRounds := merge.Status(""), 0, w.rounds
+	unconfirmedSeen := false
 	for calls < propertyMaxCalls {
 		calls++
 		fake.readsThisNext = 0
 		squashesBefore := fake.squashes
 		result, err := channel.Next(ctx, propertyRepo)
-		if fake.squashes > squashesBefore && !preSquash {
+		squashed := fake.squashes > squashesBefore
+		if squashed && !preSquash {
 			fail("I4: call %d squashed without preSquash", calls)
 		}
 		if result.Rounds < w.rounds || result.Rounds > propertyCatchupLimit || result.Rounds < lastRounds {
 			fail("I6: call %d rounds %d (initial %d, previous %d)", calls, result.Rounds, w.rounds, lastRounds)
 		}
 		lastRounds = result.Rounds
+		if result.Rounds >= propertyCatchupLimit && (err != nil || !isDequeued(result.Status)) {
+			fail("I6: call %d reached %d rounds without dequeue (status %s, err %v)", calls, result.Rounds, result.Status, err)
+		}
+		if w.squash == squashUnconfirmed {
+			if squashed && err == nil {
+				fail("I2 rule 12: call %d squash unconfirmed but returned %s without error", calls, result.Status)
+			}
+			if unconfirmedSeen && err == nil {
+				fail("I2 rule 12: call %d returned %s after an unconfirmed squash", calls, result.Status)
+			}
+			if squashed {
+				unconfirmedSeen = true
+			}
+		}
 		if err != nil {
 			outcome = outcomeError
 			continue
@@ -376,9 +392,6 @@ func runWorld(t *testing.T, w world) []string {
 		outcome = result.Status
 		if isDequeued(result.Status) {
 			break
-		}
-		if result.Rounds >= propertyCatchupLimit {
-			fail("I6: call %d reached %d rounds without dequeue (%s)", calls, result.Rounds, result.Status)
 		}
 		if result.Status == merge.Validating {
 			for !validations.Idle(idle) {
@@ -392,6 +405,9 @@ func runWorld(t *testing.T, w world) []string {
 			fail("I3: Next after %s returned %s, err %v; want empty", outcome, after.Status, err)
 		}
 	}
+	if !preSquash && fake.squashes > 0 {
+		fail("I4: %d Squash calls without preSquash", fake.squashes)
+	}
 	if fake.reruns > 1 {
 		fail("I5: RerunFailedJobs called %d times", fake.reruns)
 	}
@@ -401,6 +417,9 @@ func runWorld(t *testing.T, w world) []string {
 	want, rule := w.expected()
 	if outcome != want && !w.decisionExempt(rule) {
 		fail("I2: rule %d after %d calls got %s, want %s", rule, calls, outcome, want)
+	}
+	if rule == 12 && fake.squashes == 0 {
+		fail("I2 rule 12: no squash attempted")
 	}
 	return violations
 }
