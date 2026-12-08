@@ -218,7 +218,10 @@ func (w world) files() []string {
 	return files
 }
 
-var errPropertyInfra = errors.New("fake infrastructure failure")
+var (
+	errPropertyInfra       = errors.New("fake infrastructure failure")
+	errPropertyUnconfirmed = errors.New("squash read-back failed")
+)
 
 // propertyFake implements merge.GitHub, merge.Git and merge.Gate for one world.
 type propertyFake struct {
@@ -294,7 +297,7 @@ func (f *propertyFake) Squash(context.Context, merge.Request, string, string) (s
 	case squashMainAdvanced:
 		return "", merge.ErrMainAdvanced
 	case squashUnconfirmed:
-		return "", errors.New("squash read-back failed")
+		return "", errPropertyUnconfirmed
 	}
 	return "squash-sha", nil
 }
@@ -355,9 +358,9 @@ func runWorld(t *testing.T, w world) []string {
 	var violations []string
 	fail := func(format string, args ...any) { violations = append(violations, fmt.Sprintf(format, args...)) }
 	preSquash := w.preSquash()
+	want, rule := w.expected()
 	ctx := context.Background()
 	outcome, calls, lastRounds := merge.Status(""), 0, w.rounds
-	unconfirmedSeen := false
 	for calls < propertyMaxCalls {
 		calls++
 		fake.readsThisNext = 0
@@ -374,15 +377,11 @@ func runWorld(t *testing.T, w world) []string {
 		if result.Rounds >= propertyCatchupLimit && (err != nil || !isDequeued(result.Status)) {
 			fail("I6: call %d reached %d rounds without dequeue (status %s, err %v)", calls, result.Rounds, result.Status, err)
 		}
-		if w.squash == squashUnconfirmed {
-			if squashed && err == nil {
-				fail("I2 rule 12: call %d squash unconfirmed but returned %s without error", calls, result.Status)
-			}
-			if unconfirmedSeen && err == nil {
-				fail("I2 rule 12: call %d returned %s after an unconfirmed squash", calls, result.Status)
-			}
-			if squashed {
-				unconfirmedSeen = true
+		if rule == 12 {
+			// With a merged-result gate, only call 1 may start validation; every other call must fail on the unconfirmed squash.
+			validationStart := calls == 1 && w.gateNeeded() && err == nil && result.Status == merge.Validating && !squashed
+			if !validationStart && (!squashed || !errors.Is(err, errPropertyUnconfirmed)) {
+				fail("I2 rule 12: call %d returned %s, err %v, squashed %t; want an unconfirmed squash error on every call", calls, result.Status, err, squashed)
 			}
 		}
 		if err != nil {
@@ -414,12 +413,8 @@ func runWorld(t *testing.T, w world) []string {
 	if (outcome == merge.Merged) != (preSquash && w.squash == squashOK) {
 		fail("I1: outcome %s, preSquash %t, squash %s", outcome, preSquash, w.squash)
 	}
-	want, rule := w.expected()
 	if outcome != want && !w.decisionExempt(rule) {
 		fail("I2: rule %d after %d calls got %s, want %s", rule, calls, outcome, want)
-	}
-	if rule == 12 && fake.squashes == 0 {
-		fail("I2 rule 12: no squash attempted")
 	}
 	return violations
 }
