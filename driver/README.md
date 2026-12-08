@@ -423,6 +423,7 @@ flowchart LR
   | `sync_prs` | 每个项目 `gh pr list` 中未合并的 core 同步 PR、创建时间、版本落后 factory `origin/main` 的提交数 | 存活超过 24 小时：fail；否则 warn |
   | `ledger` | 在途票（In Progress）的评论数、空正文数、最长正文与 9 万字上限的距离；飞书后端每个 Base 的「事件」表是否已到 18000、19500、20000 行（按 offset 读一行探测，`details` 的 `event_rows_at_least` 为达到的最高档位，未达 18000 为 0，`event_row_limit` 为 20000） | 距离不足上限 10%：fail；有空正文（历史遗留）：warn。「事件」表至少 18000 行：warn；至少 19500 行：fail；满 20000 行：fail，此时新事件全部写入失败。处理办法是归档已关闭票的事件，腾出行数；doctor 不自动归档 |
   | `launches` | 状态根目录下近 30 分钟有写入的 `launch-*.log` 中的 start 与非零 exit 记录；`err` 含 `maintenance refused`、`deferred`、`recovery evidence changed` 的延后类退出不算失败 | 同票失败 3 次以上：fail；启动 3 次以上或有失败：warn |
+  | `automation_refusals` | 状态根目录下 `automations-refused/` 中调度器写的拒绝缓存：文件名为仓库路径 sha256 的前 16 位 hex，字段 `Error`、`ExpiresAt`；按已接管项目路径反查仓库，查不到写「未知仓库」，项目发现失败也照常检查 | 有 `ExpiresAt` 未过期的文件：fail，原因列出仓库、错误与到期时间，`details` 给每项的 `cache` 路径；读不了、解析失败或已过期的文件跳过；目录读取失败：unknown。到期后调度器自动重读，Orca 已恢复时移走 `cache` 文件即可立即放行 |
   | `models` | 各仓库角色使用的模型端点，以及 worker 在 correction 上限内可达的档位 | 档位或代理配置无效、缺默认 worker、主 reviewer 或 intake，或某角色全部候选冷却，均为 `fail`。各角色的 `_FALLBACK` 兜底候选也探测并计入可重试判定，主选冷却但兜底可用为 `warn`。各角色仍可重试但有候选冷却时为 `warn`。其余未确认的状态（含 `unsupported_agent`）为 `unknown`。 |
   | `credentials` | 服务环境中 `AGENT_FEISHU_APP_ID`、`AGENT_FEISHU_APP_SECRET` 是否非空；`gh auth status` 的结果；gh 报 token invalid 时对 `api.github.com` 的无认证请求 | 缺变量：fail；gh 报 token invalid 且 GitHub 可达（任何 HTTP 响应，含 403 限流）：fail，原因为凭证不可读（keyring 可能未解锁）；gh 其他失败或 GitHub 不可达：unknown |
 

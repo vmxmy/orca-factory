@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,7 +61,7 @@ const (
 const doctorUsage = "Usage: orca-factory-driver doctor [--json] | doctor --bootstrap [--json]"
 
 // doctorChecks fixes the text output order; JSON keys are the same names.
-var doctorChecks = []string{"service_path", "version", "maintenance", "checkouts", "sync_prs", "ledger", "launches", "orca_runtime", "host_memory", "credentials", "models"}
+var doctorChecks = []string{"service_path", "version", "maintenance", "checkouts", "sync_prs", "ledger", "launches", "orca_runtime", "automation_refusals", "host_memory", "credentials", "models"}
 
 var doctorServiceTools = []string{"go", "gh", "git", "orca"}
 var doctorCredentialNames = []string{"AGENT_FEISHU_APP_ID", "AGENT_FEISHU_APP_SECRET"}
@@ -216,13 +217,14 @@ func (p doctorProbe) run(ctx context.Context) healthReport {
 	eligible := discovered.Eligible
 	state, stateErr := maintenance.Read()
 	checks := map[string]healthCheck{
-		"service_path": checkServicePath(env, envErr),
-		"version":      p.checkVersion(ctx, state, stateErr),
-		"maintenance":  p.checkMaintenance(state, stateErr),
-		"credentials":  p.checkCredentials(ctx, env, envErr),
-		"launches":     p.checkLaunches(),
-		"orca_runtime": p.checkOrcaRuntime(),
-		"host_memory":  p.checkHostMemory(),
+		"service_path":        checkServicePath(env, envErr),
+		"version":             p.checkVersion(ctx, state, stateErr),
+		"maintenance":         p.checkMaintenance(state, stateErr),
+		"credentials":         p.checkCredentials(ctx, env, envErr),
+		"launches":            p.checkLaunches(),
+		"orca_runtime":        p.checkOrcaRuntime(),
+		"automation_refusals": p.checkAutomationRefusals(eligible),
+		"host_memory":         p.checkHostMemory(),
 	}
 	if projectsErr != nil {
 		const reason = "项目发现失败，无法列出已接管项目"
@@ -890,6 +892,53 @@ func (p doctorProbe) checkOrcaRuntime() healthCheck {
 		return healthCheck{Status: healthFail, Reason: reason, Details: detail, Fix: fix}
 	}
 	return healthCheck{Status: healthOK, Reason: "状态快照未记录 Orca 连续运行时故障或满宽限的失联", Details: detail}
+}
+
+type doctorAutomationRefusal struct {
+	Repository string    `json:"repository"`
+	Error      string    `json:"error"`
+	ExpiresAt  time.Time `json:"expires_at"`
+	Cache      string    `json:"cache"`
+}
+
+// checkAutomationRefusals reads the scheduler's refusal cache, one file per
+// repository named by the first 16 hex digits of sha256(path). Unreadable,
+// unparsable and expired files are skipped, as the scheduler treats them.
+func (p doctorProbe) checkAutomationRefusals(eligible []projects.Project) healthCheck {
+	dir := filepath.Join(p.stateRoot, "automations-refused")
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return unprobed("无法读取自动化拒绝缓存目录")
+	}
+	repositories := map[string]string{}
+	for _, project := range eligible {
+		repositories[fmt.Sprintf("%x", sha256.Sum256([]byte(project.Path)))[:16]] = project.Path
+	}
+	var refusals []doctorAutomationRefusal
+	var reasons []string
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
+		data, err := os.ReadFile(path)
+		var cached struct {
+			Error     string
+			ExpiresAt time.Time
+		}
+		if err != nil || json.Unmarshal(data, &cached) != nil || !cached.ExpiresAt.After(p.now) {
+			continue
+		}
+		repository := cmp.Or(repositories[entry.Name()], "未知仓库")
+		refusals = append(refusals, doctorAutomationRefusal{Repository: repository, Error: cached.Error, ExpiresAt: cached.ExpiresAt, Cache: path})
+		reasons = append(reasons, fmt.Sprintf("%s（%s，至 %s）", repository, cached.Error, cached.ExpiresAt.Format(time.RFC3339)))
+	}
+	if len(refusals) == 0 {
+		return healthCheck{Status: healthOK, Reason: "没有仓库因 Orca 自动化读取失败被拒绝"}
+	}
+	return healthCheck{
+		Status:  healthFail,
+		Reason:  "调度器因 Orca 自动化读取失败拒绝认领：" + strings.Join(reasons, "；"),
+		Details: refusals,
+		Fix:     "到期后调度器自动重读 Orca 自动化；Orca 已恢复、想立即放行时，移走 details 中的 cache 文件。",
+	}
 }
 
 func (p doctorProbe) checkHostMemory() healthCheck {
