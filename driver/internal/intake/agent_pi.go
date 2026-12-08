@@ -80,6 +80,15 @@ type piProc struct {
 	pending   map[string]chan piResponse
 
 	used atomic.Int64
+
+	abortGrace time.Duration
+}
+
+func (p *piProc) grace() time.Duration {
+	if p.abortGrace > 0 {
+		return p.abortGrace
+	}
+	return piAbortGrace
 }
 
 func (r *Runner) piEnabled() bool { return r.PiBinary != "" }
@@ -243,6 +252,8 @@ func (r *Runner) spawnPi(ctx context.Context, session string) (*piProc, error) {
 		events:  make(chan json.RawMessage, 256),
 		done:    make(chan struct{}),
 		pending: map[string]chan piResponse{},
+
+		abortGrace: r.PiAbortGrace,
 	}
 	p.touch()
 	go func() { _ = cmd.Wait() }()
@@ -548,7 +559,7 @@ func (r *Runner) piCleanupTurn(session string, p *piProc) {
 // next turn; false means the process is in a state the next turn cannot
 // trust.
 func (p *piProc) waitSettledAfterAbort() bool {
-	timer := time.NewTimer(piAbortGrace)
+	timer := time.NewTimer(p.grace())
 	defer timer.Stop()
 	for {
 		select {
@@ -573,7 +584,7 @@ func (p *piProc) waitSettledAfterAbort() bool {
 // abort asks pi to stop the current run; it only responds once idle, so a
 // missing ack after the grace period means the process is stuck.
 func (p *piProc) abort() bool {
-	ctx, cancel := context.WithTimeout(context.Background(), piAbortGrace)
+	ctx, cancel := context.WithTimeout(context.Background(), p.grace())
 	defer cancel()
 	resp, err := p.request(ctx, map[string]any{"type": "abort"})
 	return err == nil && resp.Success

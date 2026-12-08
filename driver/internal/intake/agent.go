@@ -71,6 +71,9 @@ type Runner struct {
 	// PiSessionDir anchors pi session storage; it must outlive individual
 	// Runner instances so a gateway restart resumes conversations.
 	PiSessionDir string
+	// PiAbortGrace bounds the abort ack and the aborted run's settled wait;
+	// zero means piAbortGrace. Production leaves it unset.
+	PiAbortGrace time.Duration
 	// PiConfigDir is a host directory whose models.json/settings.json are
 	// exposed inside the sandbox as pi configuration; credential files are
 	// never bound.
