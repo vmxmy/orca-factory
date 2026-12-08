@@ -13,10 +13,12 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/vmxmy/orca-factory/driver/internal/config"
+	"github.com/vmxmy/orca-factory/driver/internal/github"
 	"github.com/vmxmy/orca-factory/driver/internal/infra"
 	"github.com/vmxmy/orca-factory/driver/internal/issues"
 	"github.com/vmxmy/orca-factory/driver/internal/machine"
@@ -131,6 +133,37 @@ type mergeFixture struct {
 	server        *httptest.Server
 	// rejectPuts makes that many squash PUTs fail without merging.
 	rejectPuts int
+	// githubClock is a pointer because tests copy fixtures by value.
+	githubClock *fakeGitHubClock
+}
+
+type fakeGitHubClock struct {
+	mu     sync.Mutex
+	now    time.Time
+	sleeps []time.Duration
+}
+
+func (c *fakeGitHubClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeGitHubClock) Sleep(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sleeps = append(c.sleeps, d)
+	c.now = c.now.Add(d)
+	return nil
+}
+
+func (c *fakeGitHubClock) Sleeps() []time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.sleeps)
 }
 
 func newMergeFixture(t *testing.T) *mergeFixture {
@@ -262,6 +295,14 @@ func newMergeFixture(t *testing.T) *mergeFixture {
 	old := infra.HTTPTransport
 	infra.HTTPTransport = mergeTransport{f.server.URL}
 	t.Cleanup(func() { infra.HTTPTransport = old })
+	f.githubClock = &fakeGitHubClock{now: time.Now()}
+	oldGitHubNew := githubNew
+	githubNew = func(o github.Options) (*github.Client, error) {
+		o.Now = f.githubClock.Now
+		o.Sleep = f.githubClock.Sleep
+		return github.New(o)
+	}
+	t.Cleanup(func() { githubNew = oldGitHubNew })
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\nprintf test-token"), 0700); err != nil {
 		t.Fatal(err)
@@ -1066,5 +1107,23 @@ func TestMergeSquashErrorKeepsCause(t *testing.T) {
 	}
 	if f.puts != 0 {
 		t.Fatalf("squash PUT without durable intent: puts=%d", f.puts)
+	}
+}
+
+func TestMergeFixtureSpacesGitHubWritesOnInjectedClock(t *testing.T) {
+	f := newMergeFixture(t)
+	gh, err := f.runtime.githubClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.rejectPuts = 2
+	for range 2 {
+		if _, err := gh.MergePR(context.Background(), "o", "r", 1, f.head); err == nil {
+			t.Fatal("rejected squash returned no error")
+		}
+	}
+	sleeps := f.githubClock.Sleeps()
+	if f.puts != 2 || !slices.Equal(sleeps, []time.Duration{time.Second}) {
+		t.Fatalf("squash PUTs = %d, injected sleeps = %v", f.puts, sleeps)
 	}
 }
