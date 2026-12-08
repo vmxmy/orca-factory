@@ -15,9 +15,15 @@ import (
 	"github.com/vmxmy/orca-factory/driver/internal/orca"
 )
 
+const automationReadBackoff = 10 * time.Minute
+
 func (r *Runtime) AutomationDisabled(ctx context.Context, repo config.Repository) (bool, error) {
 	if err := r.refused[repo.Path]; err != nil {
 		return false, err
+	}
+	now := time.Now()
+	if r.Now != nil {
+		now = r.Now()
 	}
 	var cached struct {
 		Error     string
@@ -25,30 +31,27 @@ func (r *Runtime) AutomationDisabled(ctx context.Context, repo config.Repository
 	}
 	path := ""
 	if r.StateRoot != "" {
-		if r.refused == nil {
-			r.refused = map[string]error{}
-		}
 		hashPath := fmt.Sprintf("%x", sha256.Sum256([]byte(repo.Path)))[:16]
 		path = filepath.Join(r.StateRoot, "automations-refused", hashPath)
 		data, err := os.ReadFile(path)
-		info, statErr := os.Stat(path)
-		if err == nil && statErr == nil && time.Now().Before(info.ModTime().Add(24*time.Hour)) && json.Unmarshal(data, &cached) == nil && time.Now().Before(cached.ExpiresAt) {
-			r.refused[repo.Path] = errors.New(cached.Error)
-			return false, r.refused[repo.Path]
+		if err == nil && json.Unmarshal(data, &cached) == nil && now.Before(cached.ExpiresAt) && cached.ExpiresAt.Sub(now) <= automationReadBackoff {
+			return false, errors.New(cached.Error)
 		}
 	}
 	receipt, err := r.Orca.AutomationsList(ctx)
 	if err != nil {
 		err = fmt.Errorf("automation read failed: %w", err)
-		if path != "" {
-			r.refused[repo.Path] = err
-			cached.Error, cached.ExpiresAt = err.Error(), time.Now().Add(24*time.Hour)
+		if path != "" && ctx.Err() == nil {
+			cached.Error, cached.ExpiresAt = err.Error(), now.Add(automationReadBackoff)
 			data, _ := json.Marshal(cached)
 			if os.MkdirAll(filepath.Dir(path), 0700) == nil {
 				_ = os.WriteFile(path, data, 0600)
 			}
 		}
 		return false, err
+	}
+	if path != "" {
+		_ = os.Remove(path)
 	}
 	var rows []struct {
 		Enabled    *bool                            `json:"enabled"`
