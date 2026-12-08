@@ -259,6 +259,17 @@ func (s *Scheduler) Tick(ctx context.Context) (tickErr error) {
 	if s.Backend == nil || s.Config.MaxInFlight < 1 || s.Config.TokenBucket.Capacity < 1 || s.Config.TokenBucket.RefillPerSecond <= 0 {
 		return errors.New("invalid scheduler configuration")
 	}
+	// Deferred so this tick's deploySelf judges its own idle wait first, and
+	// so an early return such as a failed snapshot still ends an expired drain.
+	if releaser, ok := s.Backend.(interface {
+		ReleaseExpiredSelfDrains(context.Context) error
+	}); ok {
+		defer func() {
+			if err := releaser.ReleaseExpiredSelfDrains(ctx); err != nil {
+				s.logger().Warn("self deployment idle drain release failed", "error", err)
+			}
+		}()
+	}
 	now := s.clock()
 	s.checkHostMemory(ctx, now)
 	memoryHeld := s.hostMemory.Paused

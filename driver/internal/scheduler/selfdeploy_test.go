@@ -1053,3 +1053,89 @@ func TestSelfDeployConfirmPassedAcceptsContainedVersion(t *testing.T) {
 		})
 	}
 }
+
+// unreadTickets hides the ticket from the snapshot or fails it, as a ledger
+// outage or a lost project mapping would.
+type unreadTickets struct {
+	*mergeIssues
+	err    error
+	hidden bool
+}
+
+func (u *unreadTickets) Snapshot(ctx context.Context, projects []string, since time.Time) ([]task.Issue, error) {
+	if u.err != nil {
+		return nil, u.err
+	}
+	if u.hidden {
+		return nil, nil
+	}
+	return u.mergeIssues.Snapshot(ctx, projects, since)
+}
+
+func TestSelfDeployDrainEndsWhenTicketUnread(t *testing.T) {
+	for _, tc := range []struct {
+		name                                     string
+		refused, snapshotErr, hidden, humanDrain bool
+	}{
+		{name: "repository refused", refused: true},
+		{name: "snapshot error", snapshotErr: true},
+		{name: "ticket not visible", hidden: true},
+		{name: "refused and snapshot error", refused: true, snapshotErr: true},
+		{name: "human drain kept", hidden: true, humanDrain: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, h := newSelfDeployFixture(t)
+			now := time.Now()
+			f.runtime.Now = func() time.Time { return now }
+			store := &unreadTickets{mergeIssues: f.tracker}
+			f.runtime.Clients[f.repos[0].Path] = store
+			orca := f.runtime.Orca.(*fakeOrca)
+			if tc.humanDrain {
+				if err := maintenance.SetWithin("draining", time.Second); err != nil {
+					t.Fatal(err)
+				}
+			}
+			release, err := maintenance.Session()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if release != nil {
+					release()
+				}
+			})
+			_ = serveAs(f, h, "old")
+			if maintenanceMode(t) != "draining" || !markerExists(f, selfSHA, "idle-wait") || lastState(f) != "pending" {
+				t.Fatalf("idle wait did not start: mode=%s idle-wait=%t state=%s", maintenanceMode(t), markerExists(f, selfSHA, "idle-wait"), lastState(f))
+			}
+			if tc.refused {
+				orca.automations = receipt(fmt.Sprintf(`{"automations":[{"enabled":true,"runContext":{"path":%q}}]}`, f.repos[0].Path))
+			}
+			if tc.snapshotErr {
+				store.err = errors.New("ledger unavailable")
+			}
+			store.hidden = tc.hidden
+			now = now.Add(selfDeployIdleWait)
+			_ = serveAs(f, h, "old")
+			want := "running"
+			if tc.humanDrain {
+				want = "draining"
+			}
+			if mode := maintenanceMode(t); mode != want || h.builds != 0 || lastState(f) != "pending" {
+				t.Fatalf("drain outlived the idle wait: mode=%s want=%s builds=%d state=%s", mode, want, h.builds, lastState(f))
+			}
+			if markerExists(f, selfSHA, "drained") || markerExists(f, selfSHA, "idle-wait") || !markerExists(f, selfSHA, "idle-timeout") {
+				t.Fatalf("markers: drained=%t idle-wait=%t idle-timeout=%t", markerExists(f, selfSHA, "drained"), markerExists(f, selfSHA, "idle-wait"), markerExists(f, selfSHA, "idle-timeout"))
+			}
+			orca.automations = receipt(`{"automations":[]}`)
+			store.err, store.hidden = nil, false
+			release()
+			release = nil
+			now = now.Add(selfDeployIdleRetry)
+			firstServe(t, f, h)
+			if h.builds != 1 || lastState(f) != "deploy-intent" {
+				t.Fatalf("deployment lost after the release: builds=%d state=%s", h.builds, lastState(f))
+			}
+		})
+	}
+}
