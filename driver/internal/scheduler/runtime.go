@@ -243,7 +243,7 @@ var (
 // Track binds a ledger client for repo unless one is already bound. A
 // repository whose Orca Automation is enabled is refused until restart. An
 // unverifiable Automation read defers binding. Without a state root, the
-// next round retries the read.
+// next round retries the read; with one, the read waits out the backoff.
 func (r *Runtime) Track(ctx context.Context, repo config.Repository) error {
 	if r.Clients[repo.Path] != nil {
 		return nil
