@@ -220,6 +220,24 @@ func TestDoctorLedgerEventCapacity(t *testing.T) {
 		}
 		return map[string]any{"field_id_list": fieldIDs, "fields": names, "field_type_list": types, "record_id_list": recordIDs, "data": data, "rev": 1, "has_more": false}
 	}
+	raw, err := os.ReadFile("../../testdata/recorded/feishu/events-list-probe.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var probeRecording struct {
+		Response struct {
+			Data json.RawMessage `json:"data"`
+		} `json:"response"`
+	}
+	if err := json.Unmarshal(raw, &probeRecording); err != nil {
+		t.Fatal(err)
+	}
+	eventRow := probeRecording.Response.Data
+	var eventEmptyPage map[string]any
+	if err := json.Unmarshal(eventRow, &eventEmptyPage); err != nil {
+		t.Fatal(err)
+	}
+	eventEmptyPage["data"], eventEmptyPage["record_id_list"], eventEmptyPage["has_more"] = []any{}, []any{}, false
 	for _, tc := range []struct {
 		rows      int
 		status    string
@@ -257,11 +275,10 @@ func TestDoctorLedgerEventCapacity(t *testing.T) {
 				case prefix + "/events/records":
 					offset := request.URL.Query().Get("offset")
 					offsets[offset]++
-					records := map[string]map[string]any{}
+					data = eventEmptyPage
 					if n, err := strconv.Atoi(offset); err == nil && n < tc.rows {
-						records["event-"+offset] = map[string]any{}
+						data = eventRow
 					}
-					data = page("events", records)
 				default:
 					table := strings.TrimSuffix(strings.TrimPrefix(request.URL.Path, prefix+"/"), "/fields")
 					var ok bool
@@ -293,7 +310,7 @@ func TestDoctorLedgerEventCapacity(t *testing.T) {
 			}
 			check := probe.checkLedger(context.Background(), eligible)
 			details := check.Details.(map[string]any)
-			if check.Status != tc.status || details["event_rows_at_least"] != tc.atLeast || details["event_row_limit"] != issues.FeishuEventRowLimit || !strings.Contains(check.Reason, tc.reason) {
+			if check.Status != tc.status || details["event_rows_at_least"] != tc.atLeast || details["event_row_limit"] != 20000 || !strings.Contains(check.Reason, tc.reason) {
 				t.Fatalf("ledger check = %+v", check)
 			}
 			mu.Lock()
