@@ -62,21 +62,23 @@ type Profile struct {
 	Relay            bool          `toml:"relay"`
 	ProbeTimeout     ProbeTimeout  `toml:"probe_timeout"`
 	ReviewTimeout    ReviewTimeout `toml:"review_timeout"`
-	reviewPrefix     string
-	builtinReviewer  bool
-	extendedContext  bool
+	// UnquotedReviewArgs emits the historical unquoted reviewer command;
+	// ExtendedContext also reads a model with a [1m] suffix from it literally.
+	UnquotedReviewArgs bool   `toml:"unquoted_review_args"`
+	ReviewPrefix       string `toml:"review_prefix"`
+	ExtendedContext    bool   `toml:"extended_context"`
 }
 
-// registered holds built-in and programmatic profiles across machine config reloads.
-var registered = map[string]Profile{
+// builtins holds the built-in profiles kept across machine config reloads.
+var builtins = map[string]Profile{
 	"claude": {
-		Name: "claude", Relay: true, builtinReviewer: true, extendedContext: true,
+		Name: "claude", Relay: true, UnquotedReviewArgs: true, ExtendedContext: true,
 		ProbeArgs:      []string{"-p", "--model", "{model}", "--tools", "", "--permission-mode", "dontAsk", "--restricted", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"},
 		ReviewArgs:     strings.Fields("-p --model {model} --effort {effort} --tools Read,Grep,Glob --permission-mode dontAsk --restricted --strict-mcp-config"),
 		CorrectionArgs: strings.Fields("-p {prompt} --model {model} --effort {effort} --permission-mode acceptEdits --add-dir {dir} --allowedTools Read,Grep,Glob,Write,Edit --tools Read,Grep,Glob,Write,Edit"),
 	},
 	"codex": {
-		Name: "codex", builtinReviewer: true, reviewPrefix: "env -u ORCA_PANE_KEY -u ORCA_AGENT_HOOK_PORT -u ORCA_AGENT_HOOK_TOKEN ",
+		Name: "codex", UnquotedReviewArgs: true, ReviewPrefix: "env -u ORCA_PANE_KEY -u ORCA_AGENT_HOOK_PORT -u ORCA_AGENT_HOOK_TOKEN ",
 		ProbeArgs:      strings.Fields("exec -m {model} -c model_reasoning_effort=low --sandbox read-only --ephemeral"),
 		ReviewArgs:     strings.Fields("exec -m {model} -c model_reasoning_effort={effort} --sandbox read-only -"),
 		CorrectionArgs: strings.Fields("exec --model {model} -c model_reasoning_effort={effort} --sandbox workspace-write --add-dir {dir} --ephemeral -"),
@@ -84,7 +86,7 @@ var registered = map[string]Profile{
 }
 
 var mu sync.RWMutex
-var profiles = maps.Clone(registered)
+var profiles = maps.Clone(builtins)
 
 func (p Profile) clone() Profile {
 	p.ProbeArgs = slices.Clone(p.ProbeArgs)
@@ -95,18 +97,11 @@ func (p Profile) clone() Profile {
 	return p
 }
 
-func Register(p Profile) {
-	mu.Lock()
-	defer mu.Unlock()
-	registered[p.Name] = p.clone()
-	profiles[p.Name] = registered[p.Name]
-}
-
 // Configure replaces the previous machine configuration in a single update.
 func Configure(defs map[string]Profile) {
 	mu.Lock()
 	defer mu.Unlock()
-	next := maps.Clone(registered)
+	next := maps.Clone(builtins)
 	for name, p := range defs {
 		p.Name = name
 		next[name] = p.clone()
@@ -257,22 +252,22 @@ func builtinLiteral(arg string, remaining []string) bool {
 var shellSyntax = regexp.MustCompile(`[[:space:][:cntrl:]|&;()<>\x60"'\\*?]|\$[a-zA-Z0-9_@*#?$!{\[-]`)
 
 func (p Profile) ReviewerCommand(model, effort string) string {
-	if p.builtinReviewer {
+	if p.UnquotedReviewArgs {
 		args := expand(p.ReviewArgs, model, effort, "", "", true)
-		return p.reviewPrefix + strings.Join(append([]string{p.Executable()}, args...), " ")
+		return p.ReviewPrefix + strings.Join(append([]string{p.Executable()}, args...), " ")
 	}
 
 	words := []string{quote(p.Executable())}
 	// NUL cannot occur in an executable shell argument. Keep the stdin slot
 	// distinct from a literal role value such as "{prompt}".
 	const stdin = "\x00"
-	prefix := p.reviewPrefix
+	prefix := p.ReviewPrefix
 	args := expand(p.ReviewArgs, model, effort, stdin, "", true)
 	for _, arg := range args {
 		if strings.Contains(arg, stdin) {
 			// Command substitution strips trailing newlines. Append a sentinel before
 			// capturing stdin, then remove it once for all prompt placeholders.
-			prefix = `orca_review_prompt=$(cat && printf .) || exit 1; orca_review_prompt=${orca_review_prompt%.}; ` + p.reviewPrefix
+			prefix = `orca_review_prompt=$(cat && printf .) || exit 1; orca_review_prompt=${orca_review_prompt%.}; ` + p.ReviewPrefix
 			parts := strings.Split(arg, stdin)
 			for i, part := range parts {
 				if part != "" {
@@ -290,10 +285,10 @@ func (p Profile) ReviewerCommand(model, effort string) string {
 // LiteralReviewerArgv supplies the historical executable and arguments when
 // a shell would interpret a built-in role value in the historical command.
 func (p Profile) LiteralReviewerArgv(model, effort string) []string {
-	if !p.builtinReviewer || ((model == "" || quote(model) == model) && (effort == "" || quote(effort) == effort)) {
+	if !p.UnquotedReviewArgs || ((model == "" || quote(model) == model) && (effort == "" || quote(effort) == effort)) {
 		return nil
 	}
-	argv := append(strings.Fields(p.reviewPrefix), p.Executable())
+	argv := append(strings.Fields(p.ReviewPrefix), p.Executable())
 	return append(argv, expand(p.ReviewArgs, model, effort, "", "", true)...)
 }
 
@@ -302,7 +297,7 @@ func (p Profile) MatchReviewerCommand(command string) (model, effort string, mat
 	const modelMark = "ORCA_MODEL_PLACEHOLDER"
 	const effortMark = "ORCA_EFFORT_PLACEHOLDER"
 	modelMarks, effortMarks := []string{modelMark, ""}, []string{effortMark, ""}
-	if !p.builtinReviewer {
+	if !p.UnquotedReviewArgs {
 		// A placeholder can quote the entire flag, including a fixed prefix.
 		modelMarks = append(modelMarks, "ORCA QUOTED MODEL")
 		effortMarks = append(effortMarks, "ORCA QUOTED EFFORT")
@@ -328,7 +323,7 @@ func (p Profile) MatchReviewerCommand(command string) (model, effort string, mat
 			if i := re.SubexpIndex("e"); i >= 0 {
 				effort = match[i]
 			}
-			if !p.builtinReviewer {
+			if !p.UnquotedReviewArgs {
 				model = strings.ReplaceAll(model, `'\''`, "'")
 				effort = strings.ReplaceAll(effort, `'\''`, "'")
 			}
@@ -337,9 +332,9 @@ func (p Profile) MatchReviewerCommand(command string) (model, effort string, mat
 			if p.ReviewerCommand(model, effort) != command {
 				continue
 			}
-			if p.builtinReviewer {
+			if p.UnquotedReviewArgs {
 				literalModel := model
-				if p.extendedContext {
+				if p.ExtendedContext {
 					literalModel = strings.TrimSuffix(model, "[1m]")
 				}
 				if (literalModel != "" && !builtinLiteral(literalModel, []string{model, effort})) ||
