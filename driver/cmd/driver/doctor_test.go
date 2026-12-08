@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -172,6 +173,152 @@ func TestDoctorReadsFeishuSchemaOncePerBase(t *testing.T) {
 			t.Errorf("project filters = %v, want two distinct filters", filters)
 		}
 		mu.Unlock()
+	}
+}
+
+func TestDoctorLedgerEventCapacity(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AGENT_FEISHU_APP_ID", "doctor-test-app")
+	t.Setenv("AGENT_FEISHU_APP_SECRET", "doctor-test-secret")
+	fields := map[string]json.RawMessage{}
+	ids := map[string]map[string]string{}
+	for table, fixture := range map[string]string{"projects": "bot-project-fields.json", "tickets": "fields-list.json", "events": "bot-fields-list-events.json"} {
+		raw, err := os.ReadFile(filepath.Join("../../testdata/recorded/feishu", fixture))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var recorded struct {
+			Response struct {
+				Data json.RawMessage `json:"data"`
+			} `json:"response"`
+		}
+		if err := json.Unmarshal(raw, &recorded); err != nil {
+			t.Fatal(err)
+		}
+		var schema struct {
+			Fields []struct{ ID, Name string } `json:"fields"`
+		}
+		if err := json.Unmarshal(recorded.Response.Data, &schema); err != nil {
+			t.Fatal(err)
+		}
+		fields[table], ids[table] = recorded.Response.Data, map[string]string{}
+		for _, field := range schema.Fields {
+			ids[table][field.Name] = field.ID
+		}
+	}
+	page := func(table string, records map[string]map[string]any) map[string]any {
+		fieldIDs, names, types, recordIDs, data := []string{}, []string{}, []string{}, []string{}, [][]any{}
+		for name, id := range ids[table] {
+			fieldIDs, names, types = append(fieldIDs, id), append(names, name), append(types, "text")
+		}
+		for id, row := range records {
+			cells := []any{}
+			for _, name := range names {
+				cells = append(cells, row[name])
+			}
+			recordIDs, data = append(recordIDs, id), append(data, cells)
+		}
+		return map[string]any{"field_id_list": fieldIDs, "fields": names, "field_type_list": types, "record_id_list": recordIDs, "data": data, "rev": 1, "has_more": false}
+	}
+	raw, err := os.ReadFile("../../testdata/recorded/feishu/events-list-probe.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var probeRecording struct {
+		Response struct {
+			Data json.RawMessage `json:"data"`
+		} `json:"response"`
+	}
+	if err := json.Unmarshal(raw, &probeRecording); err != nil {
+		t.Fatal(err)
+	}
+	eventRow := probeRecording.Response.Data
+	var eventEmptyPage map[string]any
+	if err := json.Unmarshal(eventRow, &eventEmptyPage); err != nil {
+		t.Fatal(err)
+	}
+	eventEmptyPage["data"], eventEmptyPage["record_id_list"], eventEmptyPage["has_more"] = []any{}, []any{}, false
+	for _, tc := range []struct {
+		rows      int
+		status    string
+		atLeast   int
+		reason    string
+		fullProbe int
+	}{
+		{rows: 17999, status: healthOK, atLeast: 0},
+		{rows: 18000, status: healthWarn, atLeast: 18000, reason: "至少 18000 行"},
+		{rows: 20000, status: healthFail, atLeast: 20000, reason: "已满 20000 行", fullProbe: 1},
+	} {
+		t.Run(fmt.Sprint(tc.rows), func(t *testing.T) {
+			var mu sync.Mutex
+			offsets := map[string]int{}
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				const prefix = "/open-apis/base/v3/bases/doctor-base/tables"
+				var data any
+				switch request.URL.Path {
+				case "/open-apis/auth/v3/tenant_access_token/internal":
+					if err := json.NewEncoder(writer).Encode(map[string]any{"code": 0, "tenant_access_token": "doctor-token", "expire": 7200}); err != nil {
+						t.Error(err)
+					}
+					return
+				case prefix:
+					data = map[string]any{"tables": []map[string]string{{"id": "projects", "name": "项目"}, {"id": "tickets", "name": "票据"}, {"id": "events", "name": "事件"}}}
+				case prefix + "/projects/records":
+					data = page("projects", map[string]map[string]any{
+						"rec-one": {"名称": "one", "仓库远端": "github.com/test/one", "编号前缀": "ONE", "启用": true},
+						"rec-two": {"名称": "two", "仓库远端": "github.com/test/two", "编号前缀": "TWO", "启用": true},
+					})
+				case prefix + "/tickets/records":
+					data = page("tickets", nil)
+				case prefix + "/events/records":
+					offset := request.URL.Query().Get("offset")
+					offsets[offset]++
+					data = eventEmptyPage
+					if n, err := strconv.Atoi(offset); err == nil && n < tc.rows {
+						data = eventRow
+					}
+				default:
+					table := strings.TrimSuffix(strings.TrimPrefix(request.URL.Path, prefix+"/"), "/fields")
+					var ok bool
+					if data, ok = fields[table]; !ok || !strings.HasSuffix(request.URL.Path, "/fields") {
+						t.Errorf("unexpected request: %s %s", request.Method, request.URL.Path)
+						http.NotFound(writer, request)
+						return
+					}
+				}
+				if request.Method != http.MethodGet {
+					t.Errorf("doctor wrote the ledger: %s %s", request.Method, request.URL.Path)
+				}
+				if err := json.NewEncoder(writer).Encode(map[string]any{"code": 0, "data": data}); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer server.Close()
+			t.Setenv("AGENT_FEISHU_ENDPOINT", server.URL)
+			eligible := []projects.Project{}
+			for _, name := range []string{"one", "two"} {
+				eligible = append(eligible, projects.Project{Name: name, Repository: config.Repository{Env: map[string]string{
+					"AGENT_ISSUE_BACKEND": "feishu", "AGENT_FEISHU_BASE": "doctor-base", "AGENT_FEISHU_PROJECT": "github.com/test/" + name,
+				}}})
+			}
+			eligible[1].Repository.Env["AGENT_FEISHU_BASE"] = "https://example.feishu.cn/base/doctor-base"
+			probe, err := newDoctorProbe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			check := probe.checkLedger(context.Background(), eligible)
+			details := check.Details.(map[string]any)
+			if check.Status != tc.status || details["event_rows_at_least"] != tc.atLeast || details["event_row_limit"] != 20000 || !strings.Contains(check.Reason, tc.reason) {
+				t.Fatalf("ledger check = %+v", check)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if offsets["17999"] != 1 || offsets["19999"] != tc.fullProbe {
+				t.Fatalf("event capacity probes by offset = %v, want one probe per Base", offsets)
+			}
+		})
 	}
 }
 

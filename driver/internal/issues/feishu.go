@@ -202,6 +202,20 @@ func (c *Feishu) tableRev(ctx context.Context, table string) (int64, error) {
 	return page.Rev, err
 }
 
+// FeishuEventRowLimit is the Feishu per-table row limit, measured on 2026-12-08:
+// once the 事件 table holds this many rows, every new event write fails.
+const FeishuEventRowLimit = 20000
+
+// Base returns the base token the store reads; stores sharing it share tables.
+func (c *Feishu) Base() string { return c.base }
+
+// EventRowsAtLeast reports whether the 事件 table holds at least n rows by
+// reading only its nth row.
+func (c *Feishu) EventRowsAtLeast(ctx context.Context, n int) (bool, error) {
+	page, err := c.client.ListRecords(ctx, c.base, c.tables["事件"].id, n-1, 1)
+	return len(page.Records) > 0, err
+}
+
 var _ Store = (*Feishu)(nil)
 
 // feishuBase accepts a base token or a Base URL whose path carries /base/<token>.

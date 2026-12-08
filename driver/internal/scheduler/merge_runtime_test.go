@@ -355,7 +355,7 @@ func TestResolverRequeueAfterTwoCatchupRoundsGetsAttempt(t *testing.T) {
 	if after.Progress != nil && after.Progress.Reason == "catch-up budget exhausted" {
 		t.Fatal("new queue's first Next returned catch-up budget exhausted")
 	}
-	if err == nil || err.Error() != "squash merge unconfirmed" || f.puts != 1 {
+	if err == nil || !strings.HasPrefix(err.Error(), "squash merge unconfirmed") || f.puts != 1 {
 		t.Fatalf("new queue's first Next must attempt squash, not exhaust catch-up: puts=%d err=%v", f.puts, err)
 	}
 
@@ -1054,5 +1054,17 @@ func assertMovedSquashHeld(t *testing.T, store *mergeIssues, squash, parent, mai
 	}
 	if p.Phase != "merged" || p.MergeSHA != squash || p.Main != main || p.Deployment == nil || p.Deployment.State != "paused" || !DeploymentBarrier(Ticket{Progress: p}) {
 		t.Fatalf("moved squash does not hold the merge queue: %+v %+v", p, p.Deployment)
+	}
+}
+
+func TestMergeSquashErrorKeepsCause(t *testing.T) {
+	f := newMergeFixture(t)
+	f.tracker.failBody = `"phase":"merge-intent"`
+	err := (&Scheduler{Config: f.config, Repositories: f.repos, Backend: f.runtime}).Tick(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "squash merge unconfirmed") || !strings.Contains(err.Error(), "merge receipt write unconfirmed") {
+		t.Fatalf("tick error = %v, want squash prefix and merge-intent cause", err)
+	}
+	if f.puts != 0 {
+		t.Fatalf("squash PUT without durable intent: puts=%d", f.puts)
 	}
 }

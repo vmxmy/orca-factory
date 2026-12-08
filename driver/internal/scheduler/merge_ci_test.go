@@ -112,7 +112,7 @@ func TestMergeCIFailureCorrection(t *testing.T) {
 			t.Fatal(err)
 		}
 		r, err := c.Next(context.Background(), "vmxmy/orca-factory")
-		if err == nil || err.Error() != "squash merge unconfirmed" {
+		if err == nil || !strings.HasPrefix(err.Error(), "squash merge unconfirmed") {
 			t.Fatalf("want green CI to reach the existing squash path, got result=%+v err=%v", r, err)
 		}
 	})
