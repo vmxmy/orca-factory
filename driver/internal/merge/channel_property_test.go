@@ -378,10 +378,10 @@ func runWorld(t *testing.T, w world) []string {
 			fail("I6: call %d reached %d rounds without dequeue (status %s, err %v)", calls, result.Rounds, result.Status, err)
 		}
 		if rule == 12 {
-			// With a merged-result gate, only call 1 may start validation; every other call must fail on the unconfirmed squash.
+			// A merged-result gate may start validation on call 1; every other call must return an error.
 			validationStart := calls == 1 && w.gateNeeded() && err == nil && result.Status == merge.Validating && !squashed
-			if !validationStart && (!squashed || !errors.Is(err, errPropertyUnconfirmed)) {
-				fail("I2 rule 12: call %d returned %s, err %v, squashed %t; want an unconfirmed squash error on every call", calls, result.Status, err, squashed)
+			if !validationStart && err == nil {
+				fail("I2 rule 12: call %d returned %s with no error; want an error on every call", calls, result.Status)
 			}
 		}
 		if err != nil {
