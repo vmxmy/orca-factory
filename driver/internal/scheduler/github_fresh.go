@@ -28,6 +28,20 @@ func GitHubCleanupAllowed(task issues.Task, comments []task.Comment) bool {
 	return ticket.Handoff == nil || ticket.Progress != nil && ticket.Progress.Phase == "merged" && ticket.Progress.QueueID == ticket.Handoff.QueueID && ticket.Progress.TicketID == task.ID
 }
 
+// readFreshTicket rebuilds the durable evidence both fresh checks compare.
+func readFreshTicket(t Ticket, comments []task.Comment) (Ticket, error) {
+	fresh := Ticket{ID: t.ID, Identifier: t.Identifier, Repo: t.Repo}
+	err := readOwnership(&fresh, comments)
+	if err != nil {
+		return Ticket{}, err
+	}
+	readMergeHandoff(&fresh, comments)
+	if fresh.Resolution, err = readResolution(comments); err != nil {
+		return Ticket{}, err
+	}
+	return fresh, nil
+}
+
 // errResnapshot marks a decision withheld before any write because the ticket's
 // durable evidence moved since the snapshot.
 var errResnapshot = errors.New("resnapshot required")
@@ -52,15 +66,15 @@ func (r *Runtime) verifyFreshDecision(ctx context.Context, t Ticket, action Acti
 	if err != nil {
 		return err
 	}
-	fresh := Ticket{ID: t.ID, Identifier: t.Identifier, Repo: t.Repo}
-	if err = readOwnership(&fresh, comments); err != nil {
-		return err
-	}
-	readMergeHandoff(&fresh, comments)
-	fresh.Resolution, err = readResolution(comments)
+	fresh, err := readFreshTicket(t, comments)
 	if err != nil {
 		return err
 	}
+	return freshDecision(t, fresh, task, action)
+}
+
+// freshDecision compares a reread ticket with the decision snapshot.
+func freshDecision(t, fresh Ticket, task issues.Task, action ActionKind) error {
 	if !reflect.DeepEqual(fresh.Resolution, t.Resolution) {
 		return fmt.Errorf("resolver evidence changed: %w", errResnapshot)
 	}
@@ -155,15 +169,15 @@ func (r *Runtime) verifyFreshLaunch(ctx context.Context, t Ticket) error {
 	if err != nil {
 		return err
 	}
-	fresh := Ticket{ID: t.ID, Identifier: t.Identifier, Repo: t.Repo}
-	if err = readOwnership(&fresh, comments); err != nil {
-		return err
-	}
-	readMergeHandoff(&fresh, comments)
-	fresh.Resolution, err = readResolution(comments)
+	fresh, err := readFreshTicket(t, comments)
 	if err != nil {
 		return err
 	}
+	return freshLaunch(t, fresh)
+}
+
+// freshLaunch compares a reread ticket with the launch reservation snapshot.
+func freshLaunch(t, fresh Ticket) error {
 	if fresh.MergeProblem != t.MergeProblem || !reflect.DeepEqual(fresh.Handoff, t.Handoff) || !reflect.DeepEqual(fresh.Resolution, t.Resolution) {
 		return errLaunchEvidenceChanged
 	}
