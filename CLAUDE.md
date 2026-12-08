@@ -11,7 +11,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | 命令 | 用途 |
 | --- | --- |
 | `make build` | 构建全部 driver 包，不安装或重启服务 |
-| `make lint` | 运行 golangci-lint |
+| `make lint` | 先运行 `deadcode -test ./...`（有输出即失败），再运行 golangci-lint |
 | `make vet` | 运行 Go 静态检查 |
 | `make test` | 运行一次未缓存的完整 Go 测试，生成 JSON/JUnit 报告 |
 | `make test PACKAGES=./internal/infra TEST_ARGS='-run TestRetryDefaultSleep'` | 聚焦已有单测 |
