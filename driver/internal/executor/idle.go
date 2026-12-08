@@ -20,11 +20,6 @@ type workerIdle struct {
 // observe returns true each time the terminal has stayed silent for a full
 // timeout since its last output, the nudge, or the previous counted stall.
 func (i *workerIdle) observe(ctx context.Context, e *Executor, worktree string, timeout time.Duration, state machine.State) bool {
-	for _, paused := range state.Paused {
-		if paused {
-			return false
-		}
-	}
 	if worktree == "" {
 		return false
 	}

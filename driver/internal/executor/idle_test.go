@@ -225,25 +225,6 @@ func TestIdleNudge(t *testing.T) {
 		}
 	})
 
-	t.Run("paused", func(t *testing.T) {
-		e, _, _, _, _, _ := fixture(t, "new-sha")
-		o := &idleOrca{worktree: "/worker"}
-		o.terminals = func(int) ([]orca.Terminal, error) {
-			return []orca.Terminal{{Handle: "term_worker", WorktreePath: "/worker", LastOutputAt: 1}}, nil
-		}
-		e.Orca = o
-		state := machine.Initial()
-		state.Paused[machine.DepGitHub] = true
-		var idle workerIdle
-		for i := 0; i < 3; i++ {
-			if idle.observe(context.Background(), e, "/worker", time.Minute, state) {
-				t.Fatal("paused worker counted as stalled")
-			}
-		}
-		if len(o.sends) != 0 {
-			t.Fatalf("paused sends=%v", o.sends)
-		}
-	})
 	for _, scenario := range []string{"output recovery", "worker_done recovery", "still idle", "idle again", "send failure"} {
 		t.Run(scenario, func(t *testing.T) {
 			e, _, _, _, _, ticket := fixture(t, "new-sha")

@@ -179,7 +179,7 @@ worker 运行期有两道看守，都由 `driver exec` 读取环境变量，缺�
 - 终端空闲：worker 终端的 `lastOutputAt` 超过 `AGENT_WORKER_IDLE_MINUTES`（整数分钟，默认 15）未更新时，执行器先向该终端发一次提醒，每次派工只发一次。提醒确认开始新 turn 后重新计时；再满一个周期仍无输出时写 `workerStall`，计一次基础设施预算。终端继续静默时每满一个周期再计一次，第 3 次按预算耗尽转处置 Agent。终端有新输出时从新输出起计时。
 - 运行时长：单次派工从开始起满 `AGENT_WORKER_MAX_MINUTES`（整数分钟，默认 120）仍没有 `worker_done` 时，执行器写 `workerOverrun`，直接转处置 Agent，不计基础设施预算和 correction 次数。账本证据带 `运行超时: 已运行 <N> 分钟；终端最后输出 <时间>`。开始时间存在 checkpoint，执行器重启后沿用。
 
-依赖暂停期间两道看守都不触发。两种转处置都不释放、不停止 worker。
+两种转处置都不释放、不停止 worker。
 
 执行器验证已推送提交时，gate 子进程的总时限为 60 分钟，显式传入 `GATE_LOCK_WAIT=1800`，允许最多等待重锁 30 分钟。安装命令等通用调用和 reviewer 仍限时 10 分钟。worker 看守只在等待 worker 结果时运行；进入 gate 阶段后，执行器的独立心跳仍每 30 秒更新，等锁不会停止心跳。
 

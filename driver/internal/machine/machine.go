@@ -55,14 +55,6 @@ func BoardColumn(p Phase) string {
 	return boardColumns[p]
 }
 
-type Dependency string
-
-const (
-	DepClaude Dependency = "Claude"
-	DepCodex  Dependency = "Codex"
-	DepGitHub Dependency = "GitHub"
-)
-
 type Event string
 
 const (
@@ -80,12 +72,7 @@ const (
 	EvReviewEmpty  Event = "reviewEmpty"
 	EvSessionOK    Event = "sessionOk"
 	EvOpenPR       Event = "openPr"
-	EvMerge        Event = "merge"
-	EvConflict     Event = "conflict"
-	EvExecCrash    Event = "execCrash"
-	EvReadFail     Event = "readFail"
 	EvTick         Event = "tick"
-	EvRequeue      Event = "requeue"
 
 	// EvWorkerUnstarted is a stopped dispatch whose turn never started: an
 	// infra fault, so it is redone through correction without charging it.
@@ -124,18 +111,16 @@ type Limits struct{ Corrections, Infra, ExecFailures int }
 var DefaultLimits = Limits{Corrections: 3, Infra: 3, ExecFailures: 2}
 
 type State struct {
-	Phase         Phase
-	Owner         Owner
-	Attempt       int
-	ExecAlive     bool
-	ExecUncertain bool
-	WorkerResult  bool
-	ManualGlob    bool
-	Corrections   int
-	Infra         int
-	ExecFailures  int
-	HumanReason   string
-	Paused        map[Dependency]bool
+	Phase        Phase
+	Owner        Owner
+	Attempt      int
+	ExecAlive    bool
+	WorkerResult bool
+	ManualGlob   bool
+	Corrections  int
+	Infra        int
+	ExecFailures int
+	HumanReason  string
 }
 
 // EffectKind identifies a typed side effect emitted by Step.
@@ -154,10 +139,6 @@ const (
 	EffectRunReviewer              EffectKind = "run-reviewer-with-diff-on-stdin"
 	EffectWorkerStartChild         EffectKind = "worker-start-child-task-reuse-worktree"
 	EffectOpenPR                   EffectKind = "open-pr-rest-idempotent-by-branch"
-	EffectSquashMergeReadBack      EffectKind = "squash-merge-read-back"
-	EffectIssueDone                EffectKind = "issue-done"
-	EffectLedgerAppend             EffectKind = "ledger-append"
-	EffectWorktreeRemove           EffectKind = "worktree-rm"
 )
 
 // Effect is a typed side effect the executor or scheduler must perform after a
@@ -211,29 +192,11 @@ type Rejected struct{ Reason string }
 func (r Rejected) Error() string { return "不允许：" + r.Reason }
 
 func Initial() State {
-	return State{Phase: PhaseUnclaimed, Owner: OwnerNone, Paused: map[Dependency]bool{}}
-}
-
-func (s State) frozen() bool {
-	for _, p := range s.Paused {
-		if p {
-			return true
-		}
-	}
-	return false
-}
-
-func copyState(s State) State {
-	paused := make(map[Dependency]bool, len(s.Paused))
-	for k, v := range s.Paused {
-		paused[k] = v
-	}
-	s.Paused = paused
-	return s
+	return State{Phase: PhaseUnclaimed, Owner: OwnerNone}
 }
 
 func Step(in State, ev Event, lim Limits) (State, []Effect, error) {
-	s := copyState(in)
+	s := in
 	var fx []Effect
 	reject := func(reason string) (State, []Effect, error) { return in, nil, Rejected{reason} }
 	own := func(o Owner, note string) {
@@ -276,16 +239,10 @@ func Step(in State, ev Event, lim Limits) (State, []Effect, error) {
 		default:
 			return reject("不在执行器业务阶段")
 		}
-		if s.frozen() {
-			return reject("依赖暂停中")
-		}
 		infra(string(s.Phase))
 	case EvClaim:
-		switch {
-		case s.Phase != PhaseUnclaimed:
+		if s.Phase != PhaseUnclaimed {
 			return reject("票不在待领状态")
-		case s.Paused[DepCodex]:
-			return reject("Codex 暂停中")
 		}
 		fx = append(fx, Effect{Kind: EffectLabelAutoImplAndReadBack})
 		startExecutor("claim")
@@ -329,16 +286,12 @@ func Step(in State, ev Event, lim Limits) (State, []Effect, error) {
 		if s.Phase != PhaseWorker || !s.ExecAlive {
 			return reject("没有在运行的 worker")
 		}
-		if !s.frozen() {
-			infra("worker stalled")
-		}
+		infra("worker stalled")
 	case EvWorkerOverrun:
 		if s.Phase != PhaseWorker || !s.ExecAlive {
 			return reject("没有在运行的 worker")
 		}
-		if !s.frozen() {
-			toResolver("worker overran: no worker_done within run limit", true)
-		}
+		toResolver("worker overran: no worker_done within run limit", true)
 	case EvBranchOK, EvBranchNo:
 		if s.Phase != PhaseBranchCheck {
 			return reject("不在分支检查")
@@ -362,9 +315,6 @@ func Step(in State, ev Event, lim Limits) (State, []Effect, error) {
 		if s.Phase != PhaseReview {
 			return reject("不在审查")
 		}
-		if s.Paused[DepClaude] {
-			return reject("Claude 暂停中，审查员等待，不降级")
-		}
 		switch ev {
 		case EvReviewGreen:
 			s.Phase = PhaseOpenPR
@@ -377,9 +327,6 @@ func Step(in State, ev Event, lim Limits) (State, []Effect, error) {
 		if s.Phase != PhaseCorrection {
 			return reject("不在写 correction")
 		}
-		if s.Paused[DepClaude] {
-			return reject("Claude 暂停中")
-		}
 		if ev == EvCorrectionStalled && s.Corrections >= stallMinCorrections {
 			toResolver("correction stalled: no progress across failures", true)
 			break
@@ -388,17 +335,11 @@ func Step(in State, ev Event, lim Limits) (State, []Effect, error) {
 			infra("coordinator session produced no correction.md")
 			break
 		}
-		if s.Paused[DepCodex] {
-			return reject("Codex 暂停中")
-		}
 		s.Phase, s.WorkerResult = PhaseWorker, false
 		fx = append(fx, Effect{Kind: EffectWorkerStartChild})
 	case EvOpenPR:
 		if s.Phase != PhaseOpenPR {
 			return reject("不在开 PR")
-		}
-		if s.Paused[DepGitHub] {
-			return reject("GitHub 暂停中")
 		}
 		fx = append(fx, Effect{Kind: EffectOpenPR})
 		s.ExecAlive = false
@@ -408,42 +349,8 @@ func Step(in State, ev Event, lim Limits) (State, []Effect, error) {
 			s.Phase = PhaseMergeQueue
 			own(OwnerMerge, "handoff")
 		}
-	case EvMerge:
-		if s.Phase != PhaseMergeQueue {
-			return reject("不在合并通道")
-		}
-		if s.Paused[DepGitHub] {
-			return reject("GitHub 暂停中")
-		}
-		s.Phase, s.Owner = PhaseMerged, OwnerNone
-		fx = append(fx,
-			Effect{Kind: EffectSquashMergeReadBack},
-			Effect{Kind: EffectIssueDone},
-			Effect{Kind: EffectLedgerAppend},
-			Effect{Kind: EffectWorktreeRemove},
-		)
-	case EvConflict:
-		if s.Phase != PhaseMergeQueue {
-			return reject("不在合并通道")
-		}
-		startExecutor("merge conflict")
-		correction("conflict with main")
-	case EvExecCrash:
-		if s.Owner != OwnerExecutor || !s.ExecAlive {
-			return reject("当前没有活着的执行器")
-		}
-		s.ExecAlive = false
-	case EvReadFail:
-		if s.Owner != OwnerExecutor {
-			return reject("当前归属不是执行器")
-		}
-		s.ExecUncertain = true
 	case EvTick:
 		if s.Owner != OwnerExecutor || s.ExecAlive {
-			break
-		}
-		if s.ExecUncertain {
-			s.ExecUncertain = false
 			break
 		}
 		s.ExecFailures++
@@ -455,12 +362,6 @@ func Step(in State, ev Event, lim Limits) (State, []Effect, error) {
 		if s.WorkerResult {
 			s.Phase = PhaseBranchCheck
 		}
-	case EvRequeue:
-		if s.Owner != OwnerHuman {
-			return reject("只有归属是人的票才能放回")
-		}
-		s.Phase, s.Owner, s.HumanReason = PhaseUnclaimed, OwnerNone, ""
-		s.Infra, s.ExecFailures, s.Corrections, s.WorkerResult = 0, 0, 0, false
 	default:
 		return reject("未知事件 " + string(ev))
 	}
