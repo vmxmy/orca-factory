@@ -205,12 +205,7 @@ func ReadableRepositories(repos []orca.Repo) []config.Repository {
 }
 
 func declaredChat(path string) string {
-	f, err := os.Open(filepath.Join(path, "scripts", "agent-gates", "agent-graph.env"))
-	if err != nil {
-		return ""
-	}
-	defer func() { _ = f.Close() }() // Read-only: a close failure cannot lose data.
-	env, err := config.ParseEnv(f)
+	env, _, err := config.ReadRepositoryProfile(path)
 	if err != nil {
 		return ""
 	}

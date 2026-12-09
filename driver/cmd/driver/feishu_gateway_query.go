@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -52,7 +51,7 @@ func defaultEvidenceReaders() evidenceReaders {
 // readProfile rereads the repository's agent-graph.env at query time, so a
 // config query never serves the copy cached when the project was resolved.
 func readProfile(repo string) (config.Repository, time.Time, error) {
-	info, err := os.Stat(filepath.Join(repo, "scripts", "agent-gates", "agent-graph.env"))
+	_, updatedAt, err := config.ReadRepositoryProfile(repo)
 	if err != nil {
 		return config.Repository{}, time.Time{}, err
 	}
@@ -60,7 +59,7 @@ func readProfile(repo string) (config.Repository, time.Time, error) {
 	if err != nil {
 		return config.Repository{}, time.Time{}, err
 	}
-	return repository, info.ModTime(), nil
+	return repository, updatedAt, nil
 }
 
 func newQuerySource(store issues.Store, repo, remote string, env map[string]string) querySource {
@@ -229,7 +228,7 @@ func configEvidence(readers evidenceReaders, source querySource, now time.Time) 
 		mode = state.Mode
 	}
 	return encodeEvidence(e, map[string]any{"tiers": tiers, "limits": limits, "maintenanceMode": mode,
-		"note":           "配置为查询时 agent-graph.env 的内容，sourceGeneratedAt 为文件修改时间；不证明调度器已采用该配置",
+		"note":           "配置为查询时 origin/main 上 agent-graph.env 的内容（无 origin/main 时为工作区文件），sourceGeneratedAt 为该文件最后一次提交的时间（无 origin/main 时为文件修改时间）；不证明调度器已采用该配置",
 		"candidateRules": "候选标签与状态：有 ready-for-agent、无 auto-impl 与 auto-failed，状态为 Todo 或 Backlog；归属、依赖、held 与证据完整性在领取时另行检查；auto-failed 票只由处置 Agent 处理"})
 }
 

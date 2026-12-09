@@ -3,6 +3,8 @@ package config
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"math"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -22,6 +25,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/vmxmy/orca-factory/driver/internal/agentcli"
+	"github.com/vmxmy/orca-factory/driver/internal/runx"
 )
 
 type AgentDef = agentcli.Profile
@@ -144,22 +148,90 @@ func LoadRegisteredRepository(remote, path string) (Repository, error) {
 	return repo, nil
 }
 
+const (
+	repositoryProfileRelPath = "scripts/agent-gates/agent-graph.env"
+	repositoryProfileGitRef  = "refs/remotes/origin/main"
+	repositoryGitTimeout     = 10 * time.Second
+)
+
+// ReadRepositoryProfile reads and parses a repository's agent-graph.env
+// without running LoadRepository's validation or profile overlay. When the
+// repository has refs/remotes/origin/main, it reads that ref and returns the
+// file's last commit time on origin/main; otherwise (a non-git directory or a
+// git repository without refs/remotes/origin/main), it reads the working tree
+// file and returns its modification time.
+func ReadRepositoryProfile(path string) (map[string]string, time.Time, error) {
+	if _, err := os.Stat(filepath.Join(path, ".git")); errors.Is(err, os.ErrNotExist) {
+		return readWorktreeProfile(path)
+	} else if err != nil {
+		return nil, time.Time{}, errors.New("cannot read repository profile")
+	}
+	if _, err := runx.Run(context.Background(), runx.Spec{
+		Path:    "git",
+		Args:    []string{"-C", path, "rev-parse", "--verify", "--quiet", repositoryProfileGitRef + "^{commit}"},
+		Timeout: repositoryGitTimeout,
+	}); err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 1 {
+			return readWorktreeProfile(path)
+		}
+		return nil, time.Time{}, errors.New("cannot read repository profile")
+	}
+	out, err := runx.Run(context.Background(), runx.Spec{
+		Path:    "git",
+		Args:    []string{"-C", path, "show", repositoryProfileGitRef + ":" + repositoryProfileRelPath},
+		Timeout: repositoryGitTimeout,
+	})
+	if err != nil {
+		return nil, time.Time{}, errors.New("cannot read repository profile")
+	}
+	env, parseErr := ParseEnv(bytes.NewReader(out))
+	if parseErr != nil {
+		return nil, time.Time{}, fmt.Errorf("invalid repository profile: %w", parseErr)
+	}
+	logOut, err := runx.Run(context.Background(), runx.Spec{
+		Path:    "git",
+		Args:    []string{"-C", path, "log", "-1", "--format=%cI", repositoryProfileGitRef, "--", repositoryProfileRelPath},
+		Timeout: repositoryGitTimeout,
+	})
+	if err != nil {
+		return nil, time.Time{}, errors.New("cannot read repository profile")
+	}
+	updatedAt, err := time.Parse(time.RFC3339, strings.TrimSpace(string(logOut)))
+	if err != nil {
+		return nil, time.Time{}, errors.New("cannot read repository profile")
+	}
+	return env, updatedAt, nil
+}
+
+func readWorktreeProfile(path string) (map[string]string, time.Time, error) {
+	f, err := os.Open(filepath.Join(path, "scripts", "agent-gates", "agent-graph.env"))
+	if err != nil {
+		return nil, time.Time{}, errors.New("cannot read repository profile")
+	}
+	info, statErr := f.Stat()
+	env, parseErr := ParseEnv(f)
+	closeErr := f.Close()
+	if statErr != nil {
+		return nil, time.Time{}, errors.New("cannot read repository profile")
+	}
+	if parseErr != nil {
+		return nil, time.Time{}, fmt.Errorf("invalid repository profile: %w", parseErr)
+	}
+	if closeErr != nil {
+		return nil, time.Time{}, errors.New("invalid repository profile")
+	}
+	return env, info.ModTime(), nil
+}
+
 // LoadRepository reads one repository's own pipeline profile
 // (scripts/agent-gates/agent-graph.env) at the given absolute, cleaned path,
 // returning its resolved limits and full environment. Used by the projects
 // package's discovery (OF-42) and by commands run at a repository root.
 func LoadRepository(path string) (Repository, error) {
-	f, err := os.Open(filepath.Join(path, "scripts", "agent-gates", "agent-graph.env"))
+	env, _, err := ReadRepositoryProfile(path)
 	if err != nil {
-		return Repository{}, errors.New("cannot read repository profile")
-	}
-	env, parseErr := ParseEnv(f)
-	closeErr := f.Close()
-	if parseErr != nil {
-		return Repository{}, fmt.Errorf("invalid repository profile: %w", parseErr)
-	}
-	if closeErr != nil {
-		return Repository{}, errors.New("invalid repository profile")
+		return Repository{}, err
 	}
 	if mode, explicit := env["AGENT_MODE"]; explicit && mode != "manual" && mode != "auto" {
 		return Repository{}, errors.New("AGENT_MODE must be manual or auto")
