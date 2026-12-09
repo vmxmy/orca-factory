@@ -8,8 +8,8 @@ import (
 )
 
 // fastForwardCheckout moves a repository's own checkout to origin/main when it
-// sits on main with no tracked changes. The resolver role and the core check
-// read that checkout, so a stale one keeps merged changes from taking effect.
+// sits on main with no tracked changes. The resolver role reads that checkout,
+// so a stale one keeps merged role changes from taking effect.
 func fastForwardCheckout(ctx context.Context, repo string) error {
 	if _, err := runGit(ctx, repo, 2*time.Minute, "fetch", "--quiet", "origin", "main"); err != nil {
 		return fmt.Errorf("fetch origin main 失败: %w", err)

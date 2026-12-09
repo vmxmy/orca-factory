@@ -9,8 +9,10 @@
 #                                      <repo>/scripts/agent-gates/, print a diff summary. local-*.md untouched.
 #                                      Removes released copies of files core/ no longer ships; edited ones stay.
 #                                      Also removes the retired swarm-board mod registration.
-#   orca-factory check <repo-path>     compare the core files in <repo> with this repository (cmp). The shared
-#                                      clauses constitution/{engineering,workflow,handoffs}.md must be byte-identical
+#   orca-factory check [--ref <rev>] <repo-path>  compare the core files in <repo> with this repository (cmp). With
+#                                      --ref <rev>, read both <repo> and this factory from git objects at <rev>
+#                                      rather than working trees. The shared clauses
+#                                      constitution/{engineering,workflow,handoffs}.md must be byte-identical
 #                                      (reported as OVERRIDDEN otherwise). A core file that is missing or equals a
 #                                      version of core/ in this repository's git history is BEHIND, and so is a
 #                                      released copy of a file core/ no longer ships (update removes it). Exit 3 when
@@ -33,27 +35,49 @@ DEST_REL="scripts/agent-gates"
 PROJECT_FILES=(agent-graph.env gate.project.sh COORDINATOR.project.md)
 PROTECTED_CLAUSES=(constitution/engineering.md constitution/workflow.md constitution/handoffs.md)
 
-usage() { sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2; }
 fail() { echo "orca-factory: $*" >&2; exit 1; }
 
 # Relative paths of every distributable core file, including constitution/ and roles/ subtrees.
-core_files() { (cd "$CORE" && find . -type f | sed 's#^\./##' | sort); }
+core_files() {
+  local ref="${1:-}"
+  if [[ -n "$ref" ]]; then
+    git -C "$FACTORY" -c core.quotePath=false ls-tree -r --name-only "${ref}:core" | sort
+  else
+    (cd "$CORE" && find . -type f | sed 's#^\./##' | sort)
+  fi
+}
 
 # Paths that core/ shipped at some point in this factory's git history but no longer ships.
 retired_core_files() {
-  LC_ALL=C comm -23 \
-    <(git -C "$FACTORY" log --format= --name-only --no-renames -- core/ | sed -n 's#^core/##p' | LC_ALL=C sort -u) \
-    <(core_files | LC_ALL=C sort)
+  local ref="${1:-}"
+  if [[ -n "$ref" ]]; then
+    LC_ALL=C comm -23 \
+      <(git -C "$FACTORY" -c core.quotePath=false log "$ref" --format= --name-only --no-renames -- core/ | sed -n 's#^core/##p' | LC_ALL=C sort -u) \
+      <(core_files "$ref" | LC_ALL=C sort)
+  else
+    LC_ALL=C comm -23 \
+      <(git -C "$FACTORY" log --format= --name-only --no-renames -- core/ | sed -n 's#^core/##p' | LC_ALL=C sort -u) \
+      <(core_files | LC_ALL=C sort)
+  fi
 }
 
-# True if <file> still has a {{placeholder}}. Full-line comments in env/sh files are guidance text, not values.
+# True if stdin (for filename <name>) still has a {{placeholder}}. Full-line comments in env/sh files are guidance text, not values.
 # Go template actions ({{.Field}}, {{join .Deps " "}}, {{range …}}) are code, not template placeholders.
-has_placeholder() {
+has_placeholder_stream() {
   awk -v md="$([[ "$1" == *.md ]] && echo 1)" '
     !md && /^[[:space:]]*#/ { next }
     { gsub(/\{\{-?[[:space:]]*(\.|(join|range|if|else|end|with|printf|print|index|len|define|template|block)[[:space:]}])[^}]*\}\}/, "") }
     /\{\{/ { found = 1 }
-    END { exit !found }' "$1"
+    END { exit !found }'
+}
+
+has_placeholder() {
+  has_placeholder_stream "$1" < "$1"
+}
+
+git_blob_id() {
+  git -C "$1" ls-tree -- "$2" "$3" 2>/dev/null | awk '$2 == "blob" { print $3 }'
 }
 
 is_protected() { local f="$1" p; for p in "${PROTECTED_CLAUSES[@]}"; do [[ "$f" == "$p" ]] && return 0; done; return 1; }
@@ -217,53 +241,128 @@ cmd_update() {
   echo "update: changed=$changed added=$added removed=$removed unchanged=$same; project files and local-*.md untouched (${PROJECT_FILES[*]})"
 }
 
+# True if <blob> matches any version of core/<rel> committed in factory's git history (up to <ref> when given).
+released_core_blob() {
+  local rel="$1" blob="$2" ref="${3:-}"
+  if [[ -n "$ref" ]]; then
+    git -C "$FACTORY" log "$ref" --format= --raw --no-abbrev --no-renames -- "core/$rel" 2>/dev/null
+  else
+    git -C "$FACTORY" log --format= --raw --no-abbrev --no-renames -- "core/$rel" 2>/dev/null
+  fi | awk -v blob="$blob" '$4 == blob { found = 1 } END { exit !found }'
+}
+
 # True if <file> is byte-identical to a version of core/<rel> committed in this factory's git history.
 released_core_version() {
   local blob
   blob="$(git hash-object --no-filters "$2" 2>/dev/null)" || return 1
-  git -C "$FACTORY" log --format= --raw --no-abbrev --no-renames -- "core/$1" 2>/dev/null \
-    | awk -v blob="$blob" '$4 == blob { found = 1 } END { exit !found }'
+  released_core_blob "$1" "$blob"
+}
+
+local_overlay_files() {
+  local repo="$1" ref="$2" dir
+  for dir in constitution roles; do
+    { git -C "$repo" -c core.quotePath=false ls-tree "${ref}:${DEST_REL}/${dir}" 2>/dev/null || true; } \
+      | awk -F '\t' -v dir="$dir" '$1 ~ /^100.* blob / && $2 ~ /^local-.*\.md$/ { print dir "/" $2 }'
+  done | sort
 }
 
 cmd_check() {
-  local repo dest f rc=0 behind=0
+  local ref="" repo dest f rc=0 behind=0 core_blob dest_blob
+  if [[ "${1:-}" == --ref ]]; then
+    [[ $# -ge 2 && -n "${2:-}" ]] || usage
+    ref="$2"
+    shift 2
+  fi
+  [[ $# -eq 1 ]] || usage
   repo="$(resolve_repo "${1:-}")"
   dest="$repo/$DEST_REL"
-  [[ -d "$dest" ]] || fail "$dest does not exist"
+  if [[ -n "$ref" ]]; then
+    [[ "$ref" != -* ]] || fail "invalid ref: $ref"
+    git -C "$repo" rev-parse --verify --quiet "${ref}^{commit}" >/dev/null || fail "$repo: not a commit: $ref"
+    git -C "$FACTORY" rev-parse --verify --quiet "${ref}^{commit}" >/dev/null || fail "$FACTORY: not a commit: $ref"
+    [[ "$(git -C "$repo" cat-file -t "${ref}:${DEST_REL}" 2>/dev/null || true)" == tree ]] || fail "$repo: ${ref}:${DEST_REL} is not a directory"
+    [[ "$(git -C "$FACTORY" cat-file -t "${ref}:core" 2>/dev/null || true)" == tree ]] || fail "$FACTORY: ${ref}:core is not a directory"
+  else
+    [[ -d "$dest" ]] || fail "$dest does not exist"
+  fi
   while IFS= read -r f; do
-    if [[ ! -e "$dest/$f" ]]; then
-      echo "check: BEHIND   $f"; behind=1
-    elif cmp -s "$CORE/$f" "$dest/$f"; then
-      echo "check: ok       $f"
-    elif released_core_version "$f" "$dest/$f"; then
-      echo "check: BEHIND   $f"; behind=1
-    elif is_protected "$f"; then
-      # The three shared clauses are reserved names: a project may add constitution/local-*.md but never
-      # ship its own engineering.md / workflow.md / handoffs.md.
-      echo "check: OVERRIDDEN $f (shared clause must match core; put project rules in constitution/local-*.md)"; rc=1
+    if [[ -n "$ref" ]]; then
+      core_blob="$(git_blob_id "$FACTORY" "${ref}:core" "$f")"
+      dest_blob="$(git_blob_id "$repo" "${ref}:${DEST_REL}" "$f")"
+      if [[ -z "$dest_blob" ]]; then
+        echo "check: BEHIND   $f"; behind=1
+      elif [[ "$core_blob" == "$dest_blob" ]]; then
+        echo "check: ok       $f"
+      elif released_core_blob "$f" "$dest_blob" "$ref"; then
+        echo "check: BEHIND   $f"; behind=1
+      elif is_protected "$f"; then
+        echo "check: OVERRIDDEN $f (shared clause must match core; put project rules in constitution/local-*.md)"; rc=1
+      else
+        echo "check: DIFFERS  $f"; rc=1
+      fi
     else
-      echo "check: DIFFERS  $f"; rc=1
+      if [[ ! -e "$dest/$f" ]]; then
+        echo "check: BEHIND   $f"; behind=1
+      elif cmp -s "$CORE/$f" "$dest/$f"; then
+        echo "check: ok       $f"
+      elif released_core_version "$f" "$dest/$f"; then
+        echo "check: BEHIND   $f"; behind=1
+      elif is_protected "$f"; then
+        # The three shared clauses are reserved names: a project may add constitution/local-*.md but never
+        # ship its own engineering.md / workflow.md / handoffs.md.
+        echo "check: OVERRIDDEN $f (shared clause must match core; put project rules in constitution/local-*.md)"; rc=1
+      else
+        echo "check: DIFFERS  $f"; rc=1
+      fi
     fi
-  done < <(core_files)
+  done < <(core_files "$ref")
   while IFS= read -r f; do
-    [[ -e "$dest/$f" ]] || continue
-    if released_core_version "$f" "$dest/$f"; then
-      echo "check: BEHIND   $f"; behind=1
+    if [[ -n "$ref" ]]; then
+      dest_blob="$(git_blob_id "$repo" "${ref}:${DEST_REL}" "$f")"
+      [[ -n "$dest_blob" ]] || continue
+      if released_core_blob "$f" "$dest_blob" "$ref"; then
+        echo "check: BEHIND   $f"; behind=1
+      else
+        echo "check: DIFFERS  $f (retired from core, locally modified; remove it by hand)"; rc=1
+      fi
     else
-      echo "check: DIFFERS  $f (retired from core, locally modified; remove it by hand)"; rc=1
+      [[ -e "$dest/$f" ]] || continue
+      if released_core_version "$f" "$dest/$f"; then
+        echo "check: BEHIND   $f"; behind=1
+      else
+        echo "check: DIFFERS  $f (retired from core, locally modified; remove it by hand)"; rc=1
+      fi
     fi
-  done < <(retired_core_files)
+  done < <(retired_core_files "$ref")
   for f in "${PROJECT_FILES[@]}"; do
-    if [[ ! -e "$dest/$f" ]]; then
-      echo "check: project file missing: $f"; rc=1
-    elif has_placeholder "$dest/$f"; then
-      echo "check: project file still has {{placeholders}}: $f"; rc=1
+    if [[ -n "$ref" ]]; then
+      dest_blob="$(git_blob_id "$repo" "${ref}:${DEST_REL}" "$f")"
+      if [[ -z "$dest_blob" ]]; then
+        echo "check: project file missing: $f"; rc=1
+      elif git -C "$repo" cat-file blob "$dest_blob" | has_placeholder_stream "$f"; then
+        echo "check: project file still has {{placeholders}}: $f"; rc=1
+      fi
+    else
+      if [[ ! -e "$dest/$f" ]]; then
+        echo "check: project file missing: $f"; rc=1
+      elif has_placeholder "$dest/$f"; then
+        echo "check: project file still has {{placeholders}}: $f"; rc=1
+      fi
     fi
   done
   # Optional project overlays: constitution/local-*.md and roles/local-*.md. Only checked for leftover placeholders.
-  while IFS= read -r f; do
-    if has_placeholder "$f"; then echo "check: local file still has {{placeholders}}: ${f#"$dest/"}"; rc=1; fi
-  done < <(find "$dest/constitution" "$dest/roles" -maxdepth 1 -type f -name 'local-*.md' 2>/dev/null | sort)
+  if [[ -n "$ref" ]]; then
+    while IFS= read -r f; do
+      [[ -n "$f" ]] || continue
+      if git -C "$repo" cat-file blob "${ref}:${DEST_REL}/${f}" | has_placeholder_stream "$f"; then
+        echo "check: local file still has {{placeholders}}: $f"; rc=1
+      fi
+    done < <(local_overlay_files "$repo" "$ref")
+  else
+    while IFS= read -r f; do
+      if has_placeholder "$f"; then echo "check: local file still has {{placeholders}}: ${f#"$dest/"}"; rc=1; fi
+    done < <(find "$dest/constitution" "$dest/roles" -maxdepth 1 -type f -name 'local-*.md' 2>/dev/null | sort)
+  fi
   (( rc == 0 )) || return $rc
   if (( behind )); then
     echo "check: core copy behind $FACTORY/core; run: orca-factory update $repo"
@@ -605,6 +704,7 @@ FAKE
   cmd_update "$lag" > "$lag/update.out"
   [[ -e "$lag/$DEST_REL/linear-precheck.sh" ]] || fail "selftest: update removed a locally modified retired core file"
   echo "selftest: retired core file is BEHIND and removed by update, edited copy is DIFFERS and kept"
+  selftest_check_ref
   if jq -e '.enabledPlugins["swarm-board@orca-factory"]' "$SELFTEST_TMP/.claude/settings.json" >/dev/null 2>&1; then
     fail "selftest: init still enables the retired swarm-board mod"
   fi
@@ -728,6 +828,65 @@ DOCTOR_LARK_UTF8
   selftest_bootstrap
   echo "selftest: PASS"
 }
+
+selftest_check_ref() (
+  local ref_repo="$SELFTEST_TMP/check-ref" clone="$SELFTEST_TMP/factory-clone" previous retired_rev rc f
+  export GIT_AUTHOR_NAME=selftest GIT_AUTHOR_EMAIL=selftest@example.com
+  export GIT_COMMITTER_NAME=selftest GIT_COMMITTER_EMAIL=selftest@example.com
+  mkdir -p "$ref_repo/$DEST_REL"
+  git init -q "$ref_repo"
+  git -C "$FACTORY" archive HEAD:core | tar -xf - -C "$ref_repo/$DEST_REL"
+  for f in "${PROJECT_FILES[@]}"; do echo 'A=1' > "$ref_repo/$DEST_REL/$f"; done
+  git -C "$ref_repo" add -A
+  git -C "$ref_repo" -c commit.gpgsign=false commit -q -m 'init'
+  echo '# dirty working tree' >> "$ref_repo/$DEST_REL/gate.sh"
+  echo 'A={{dirty}}' > "$ref_repo/$DEST_REL/agent-graph.env"
+  rc=0; "$FACTORY/bin/orca-factory" check --ref HEAD "$ref_repo" > "$ref_repo/check.out" 2>&1 || rc=$?
+  { [[ "$rc" == 0 ]] && grep -q 'core files match' "$ref_repo/check.out"; } \
+    || { cat "$ref_repo/check.out"; fail "selftest: check --ref read working tree instead of HEAD (got $rc)"; }
+  git -C "$ref_repo" checkout -- .
+  previous="$(git -C "$FACTORY" log HEAD --format=%H -- core/gate.sh | sed -n 2p)"
+  [[ -n "$previous" ]] || fail "selftest: factory git history has no earlier core/gate.sh"
+  git -C "$FACTORY" show "$previous:core/gate.sh" > "$ref_repo/$DEST_REL/gate.sh"
+  rm "$ref_repo/$DEST_REL/roles/onboard.md"
+  retired_rev="$(git -C "$FACTORY" rev-list -1 HEAD -- core/linear-precheck.sh)"
+  git -C "$FACTORY" show "$retired_rev^:core/linear-precheck.sh" > "$ref_repo/$DEST_REL/linear-precheck.sh"
+  git -C "$ref_repo" add -A
+  git -C "$ref_repo" -c commit.gpgsign=false commit -q -m 'behind'
+  rc=0; "$FACTORY/bin/orca-factory" check --ref HEAD "$ref_repo" > "$ref_repo/check.out" 2>&1 || rc=$?
+  { [[ "$rc" == 3 ]] \
+    && grep -qx 'check: BEHIND   gate.sh' "$ref_repo/check.out" \
+    && grep -qx 'check: BEHIND   roles/onboard.md' "$ref_repo/check.out" \
+    && grep -qx 'check: BEHIND   linear-precheck.sh' "$ref_repo/check.out"; } \
+    || { cat "$ref_repo/check.out"; fail "selftest: check --ref did not report BEHIND with exit 3 (got $rc)"; }
+  echo '# local edit' >> "$ref_repo/$DEST_REL/linear-precheck.sh"
+  printf '\n- override\n' >> "$ref_repo/$DEST_REL/constitution/engineering.md"
+  echo 'A={{todo}}' > "$ref_repo/$DEST_REL/agent-graph.env"
+  echo 'note {{todo}}' > "$ref_repo/$DEST_REL/constitution/local-x.md"
+  rm "$ref_repo/$DEST_REL/gate.project.sh"
+  git -C "$ref_repo" add -A
+  git -C "$ref_repo" -c commit.gpgsign=false commit -q -m 'differs'
+  rc=0; "$FACTORY/bin/orca-factory" check --ref HEAD "$ref_repo" > "$ref_repo/check.out" 2>&1 || rc=$?
+  { [[ "$rc" == 1 ]] \
+    && grep -qx 'check: DIFFERS  linear-precheck.sh (retired from core, locally modified; remove it by hand)' "$ref_repo/check.out" \
+    && grep -q '^check: OVERRIDDEN constitution/engineering.md' "$ref_repo/check.out" \
+    && grep -qx 'check: project file still has {{placeholders}}: agent-graph.env' "$ref_repo/check.out" \
+    && grep -qx 'check: local file still has {{placeholders}}: constitution/local-x.md' "$ref_repo/check.out" \
+    && grep -qx 'check: project file missing: gate.project.sh' "$ref_repo/check.out"; } \
+    || { cat "$ref_repo/check.out"; fail "selftest: check --ref missed drift or placeholder lines (got $rc)"; }
+  rc=0; "$FACTORY/bin/orca-factory" check --ref no-such-ref "$ref_repo" > "$ref_repo/check.out" 2>&1 || rc=$?
+  [[ "$rc" == 1 ]] || { cat "$ref_repo/check.out"; fail "selftest: check --ref unknown rev must exit 1 (got $rc)"; }
+  git clone -q "$FACTORY" "$clone"
+  echo '# core update' >> "$clone/core/gate.sh"
+  echo '# core update' >> "$clone/$DEST_REL/gate.sh"
+  git -C "$clone" add core/gate.sh "$DEST_REL/gate.sh"
+  git -C "$clone" -c commit.gpgsign=false commit -q -m 'core update'
+  git -C "$clone" branch merged
+  git -C "$clone" reset --hard -q HEAD~1
+  rc=0; "$clone/bin/orca-factory" check --ref merged "$clone" > "$clone/check.out" 2>&1 || rc=$?
+  [[ "$rc" == 0 ]] || { cat "$clone/check.out"; fail "selftest: check --ref must read factory core from the same ref (got $rc)"; }
+  echo "selftest: check --ref reads the committed tree, not the working tree"
+)
 
 # Fake go, driver and systemctl keep bootstrap away from the real HOME, systemd and services.
 selftest_bootstrap() (
@@ -898,7 +1057,7 @@ cmd_bootstrap() {
 case "${1:-}" in
   init)     cmd_init "${2:-}" ;;
   update)   cmd_update "${2:-}" ;;
-  check)    cmd_check "${2:-}" ;;
+  check)    shift; cmd_check ${1+"$@"} ;;
   doctor)   cmd_doctor "${2:-}" ;;
   selftest) cmd_selftest ;;
   board-columns) cmd_board_columns "${2:-}" ;;
