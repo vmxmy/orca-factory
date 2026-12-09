@@ -273,7 +273,6 @@ cmd_check() {
     ref="$2"
     shift 2
   fi
-  [[ $# -eq 1 ]] || usage
   repo="$(resolve_repo "${1:-}")"
   dest="$repo/$DEST_REL"
   if [[ -n "$ref" ]]; then
@@ -830,7 +829,7 @@ DOCTOR_LARK_UTF8
 }
 
 selftest_check_ref() (
-  local ref_repo="$SELFTEST_TMP/check-ref" clone="$SELFTEST_TMP/factory-clone" previous retired_rev rc f
+  local ref_repo="$SELFTEST_TMP/check-ref" clone="$SELFTEST_TMP/factory-clone" previous retired_rev rc f out extra_rc extra_out
   export GIT_AUTHOR_NAME=selftest GIT_AUTHOR_EMAIL=selftest@example.com
   export GIT_COMMITTER_NAME=selftest GIT_COMMITTER_EMAIL=selftest@example.com
   mkdir -p "$ref_repo/$DEST_REL"
@@ -885,6 +884,12 @@ selftest_check_ref() (
   git -C "$clone" reset --hard -q HEAD~1
   rc=0; "$clone/bin/orca-factory" check --ref merged "$clone" > "$clone/check.out" 2>&1 || rc=$?
   [[ "$rc" == 0 ]] || { cat "$clone/check.out"; fail "selftest: check --ref must read factory core from the same ref (got $rc)"; }
+  rc=0; out="$("$FACTORY/bin/orca-factory" check 2>/dev/null)" || rc=$?
+  [[ "$rc" == 2 && -z "$out" ]] || { printf '%s\n' "$out"; fail "selftest: check without arguments must stay silent with exit 2 (got $rc)"; }
+  rc=0; out="$("$FACTORY/bin/orca-factory" check "$ref_repo" 2>/dev/null)" || rc=$?
+  extra_rc=0; extra_out="$("$FACTORY/bin/orca-factory" check "$ref_repo" extra 2>/dev/null)" || extra_rc=$?
+  [[ "$rc" == "$extra_rc" && "$out" == "$extra_out" ]] \
+    || { printf '%s\n' "$out" "---" "$extra_out"; fail "selftest: check without --ref must ignore extra arguments (got $rc and $extra_rc)"; }
   echo "selftest: check --ref reads the committed tree, not the working tree"
 )
 
