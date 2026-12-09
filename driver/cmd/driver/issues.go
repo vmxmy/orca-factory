@@ -20,13 +20,6 @@ import (
 )
 
 func init() { Register("issues", runIssues) }
-func issueEnvironment() map[string]string {
-	env := map[string]string{}
-	for _, k := range []string{"AGENT_ISSUE_BACKEND", "AGENT_GH_REPO", "AGENT_GH_API_URL", "AGENT_FEISHU_BASE", "AGENT_FEISHU_PROJECT"} {
-		env[k] = os.Getenv(k)
-	}
-	return env
-}
 
 type issueLabels []string
 
@@ -76,7 +69,11 @@ func runIssues(args []string) int {
 	if fs.Parse(args[1:]) != nil || fs.NArg() != 0 {
 		return 2
 	}
-	env := issueEnvironment()
+	env, err := config.LedgerEnv()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "issues: %v\n", err)
+		return 1
+	}
 	backend, err := issues.Backend(env)
 	if args[0] == "backend" {
 		if err != nil {

@@ -203,7 +203,7 @@ cd $REPO
 # 5a 通用 gate 回归（在临时仓库里测 gate.sh 本身）
 bash scripts/agent-gates/gate.test.sh            # 期望末行: agent gate regression: PASS
 
-# 5b 安装校验：工具、env 非空、所选账本可读（飞书还校验 AGENT_FEISHU_BASE、AGENT_FEISHU_PROJECT 非空）；不创建定时任务
+# 5b 安装校验：工具、env 非空、所选账本可读（飞书只校验 AGENT_FEISHU_PROJECT 非空；AGENT_FEISHU_BASE 可来自仓库 env 或 profiles.toml，由 driver 校验）；不创建定时任务
 scripts/agent-gates/install.sh --dry-run         # 期望: install: <repo> profile valid (backend <github|feishu>) ...
 
 # 5c 对本次接入改动跑一次完整 gate（含 gate.project.sh）

@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"net/url"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -39,6 +40,27 @@ var LedgerIdentityKeys = []string{
 	"AGENT_FEISHU_BASE",
 	"AGENT_FEISHU_PROJECT",
 	"AGENT_GH_REPO",
+}
+
+// LedgerEnv reads LedgerIdentityKeys, AGENT_GH_API_URL, and AGENT_PROFILE from
+// the process environment, applies the selected profile for unset keys, and
+// returns only the five ledger keys (with unset keys set to empty string).
+func LedgerEnv() (map[string]string, error) {
+	raw := make(map[string]string, len(LedgerIdentityKeys)+2)
+	for _, key := range append(append([]string(nil), LedgerIdentityKeys...), "AGENT_GH_API_URL", "AGENT_PROFILE") {
+		if value, ok := os.LookupEnv(key); ok {
+			raw[key] = value
+		}
+	}
+	if _, _, err := ApplyProfile(raw); err != nil {
+		return nil, err
+	}
+	env := make(map[string]string, len(LedgerIdentityKeys)+1)
+	for _, key := range LedgerIdentityKeys {
+		env[key] = raw[key]
+	}
+	env["AGENT_GH_API_URL"] = raw["AGENT_GH_API_URL"]
+	return env, nil
 }
 
 // ChangedEnvKeys returns the sorted Env keys whose value differs between old

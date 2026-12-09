@@ -52,7 +52,10 @@ func init() {
 				if err != nil {
 					return merge.Progress{}, err
 				}
-				env := issueEnvironment()
+				env, err := config.LedgerEnv()
+				if err != nil {
+					return merge.Progress{}, err
+				}
 				ledger, err = issues.New(ctx, env, cfg.Tuning)
 				if err != nil {
 					return merge.Progress{}, err
