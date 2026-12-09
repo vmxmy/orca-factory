@@ -18,9 +18,6 @@ func PRMatchesHandoff(p github.PullRequest, h *merge.Handoff) bool {
 }
 
 func Policy(env map[string]string, lane int, approved bool, files []string) error {
-	if lane == 2 && env["AGENT_LANE2_AUTOMERGE"] != "1" && !approved {
-		return merge.ErrReviewRequired
-	}
 	for _, key := range []string{"AGENT_LANE3_GLOBS", "AGENT_LANE2_MANUAL_GLOBS", "AGENT_LANE2_GLOBS"} {
 		for _, pattern := range strings.Fields(env[key]) {
 			if _, err := path.Match(pattern, ""); err != nil {
@@ -45,6 +42,9 @@ func Policy(env map[string]string, lane int, approved bool, files []string) erro
 				}
 			}
 		}
+	}
+	if lane == 2 && env["AGENT_LANE2_AUTOMERGE"] != "1" && !approved {
+		return merge.ErrReviewRequired
 	}
 	return nil
 }
