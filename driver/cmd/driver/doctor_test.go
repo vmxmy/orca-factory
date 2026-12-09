@@ -1169,6 +1169,25 @@ func TestDoctorModelsReportsUnloadedEnabledRepository(t *testing.T) {
 	assertDoctorModel(t, got.Details.([]doctorModelStatus), "github.com/o/broken", "profile", "::", "unknown", "config_invalid")
 }
 
+func TestDoctorModelsNamesInvalidProfileKey(t *testing.T) {
+	p := modelFixtureProbe(time.Date(2026, 11, 19, 2, 0, 0, 0, time.UTC), t.TempDir())
+	const (
+		remote = "github.com/o/invalid-profile"
+		reason = projects.Reason("配置无效：invalid repository profile: AGENT_FEISHU_BASE: shell substitution is not evaluated")
+	)
+	rejected := []projects.Rejection{{Path: "/repos/invalid-profile", Remote: remote, Reason: reason}}
+	ledger := []issues.LedgerProject{{Remote: remote, Enabled: true}}
+	unloaded := unloadedRepositories(rejected, ledger)
+	if len(unloaded) != 1 || unloaded[0].Remote != remote {
+		t.Fatalf("unloadedRepositories = %+v, want %s kept", unloaded, remote)
+	}
+	got := p.checkModels(context.Background(), nil, unloaded)
+	if got.Status != "fail" {
+		t.Errorf("check = %+v, want fail", got)
+	}
+	assertDoctorModel(t, got.Details.([]doctorModelStatus), remote, "profile", "::", "unknown", string(reason))
+}
+
 func TestDoctorModelsKeepsResultsWhenRegistryWriteFails(t *testing.T) {
 	p := modelFixtureProbe(time.Date(2026, 11, 19, 2, 0, 0, 0, time.UTC), t.TempDir())
 	p.modelProbe = func(_ context.Context, ref modelhealth.Ref, _ string, _ modelhealth.Endpoint) modelhealth.Status {

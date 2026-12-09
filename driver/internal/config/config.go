@@ -155,7 +155,10 @@ func LoadRepository(path string) (Repository, error) {
 	}
 	env, parseErr := ParseEnv(f)
 	closeErr := f.Close()
-	if parseErr != nil || closeErr != nil {
+	if parseErr != nil {
+		return Repository{}, fmt.Errorf("invalid repository profile: %w", parseErr)
+	}
+	if closeErr != nil {
 		return Repository{}, errors.New("invalid repository profile")
 	}
 	if mode, explicit := env["AGENT_MODE"]; explicit && mode != "manual" && mode != "auto" {
@@ -434,7 +437,8 @@ var assignment = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)=(.*)$`)
 
 // AssignedKeys reports the keys ParseEnv reads as explicit, so driver exec and
 // LoadRepository agree. Shell statements such as export stay ignored, as in
-// ParseEnv. Values are not read, so bash-only quoting does not fail it.
+// ParseEnv. Values are not read, so bash-only quoting or substitutions do not
+// fail it; on input ParseEnv accepts, both yield the same key set.
 func AssignedKeys(data []byte) map[string]bool {
 	keys := map[string]bool{}
 	for _, line := range strings.Split(string(data), "\n") {
@@ -446,8 +450,10 @@ func AssignedKeys(data []byte) map[string]bool {
 }
 
 // ParseEnv accepts only KEY=value assignments. Quotes delimit literal strings;
-// substitutions and shell statements are never evaluated. A # outside quotes
-// starts a comment when preceded by whitespace (or at the start of the value).
+// substitutions and shell statements are never evaluated, and values containing
+// $ outside single quotes are rejected. A # outside quotes starts a comment
+// when preceded by whitespace (or at the start of the value). On input ParseEnv
+// accepts, its key set matches AssignedKeys.
 func ParseEnv(r io.Reader) (map[string]string, error) {
 	values := map[string]string{}
 	scanner := bufio.NewScanner(r)
@@ -458,7 +464,9 @@ func ParseEnv(r io.Reader) (map[string]string, error) {
 			continue
 		}
 		value := strings.TrimSpace(match[2])
+		singleQuoted := false
 		if len(value) > 0 && (value[0] == '\'' || value[0] == '"') {
+			singleQuoted = value[0] == '\''
 			end := strings.IndexByte(value[1:], value[0])
 			if end < 0 {
 				return nil, errors.New("unterminated profile quote")
@@ -477,6 +485,9 @@ func ParseEnv(r io.Reader) (map[string]string, error) {
 				}
 			}
 			value = strings.TrimSpace(value)
+		}
+		if !singleQuoted && strings.ContainsRune(value, '$') {
+			return nil, fmt.Errorf("%s: shell substitution is not evaluated; write a literal value or use single quotes", match[1])
 		}
 		values[match[1]] = value
 	}

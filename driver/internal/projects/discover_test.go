@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/vmxmy/orca-factory/driver/internal/config"
@@ -157,6 +158,28 @@ func TestDiscoverCheckFailed(t *testing.T) {
 	reason, ok := rejection(result, "github.com/example/failing")
 	if !ok || reason != ReasonCheckFailed || len(result.Eligible) != 0 {
 		t.Fatalf("result=%+v, want ReasonCheckFailed", result)
+	}
+}
+
+func TestDiscoverProfileInvalid(t *testing.T) {
+	path := t.TempDir()
+	writeEnv(t, path, "AGENT_ISSUE_BACKEND=feishu\nAGENT_FEISHU_BASE=\"${AGENT_FEISHU_BASE:-}\"\n")
+	const remote = "github.com/example/invalid-profile"
+	repos := []orca.Repo{{Path: path, CanonicalKey: remote}}
+	rows := []issues.LedgerProject{{Name: "invalid-profile", Remote: remote, Prefix: "INV", Enabled: true}}
+	result := Discover(context.Background(), repos, rows, alwaysPass, nil)
+	reason, ok := rejection(result, remote)
+	if !ok || len(result.Eligible) != 0 {
+		t.Fatalf("result=%+v, want repository rejected", result)
+	}
+	if reason == ReasonCheckFailed {
+		t.Fatalf("reason=%q, must not be ReasonCheckFailed", reason)
+	}
+	if !strings.HasPrefix(string(reason), "配置无效：") || !strings.Contains(string(reason), "AGENT_FEISHU_BASE") {
+		t.Fatalf("reason=%q, want prefix 配置无效： and key AGENT_FEISHU_BASE", reason)
+	}
+	if strings.Contains(string(reason), "${AGENT_FEISHU_BASE:-}") {
+		t.Fatalf("reason=%q, must not contain value", reason)
 	}
 }
 
