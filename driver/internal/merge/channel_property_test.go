@@ -153,14 +153,10 @@ func (w world) expected() (merge.Status, int) {
 	return merge.Merged, 13
 }
 
-// decisionExempt marks the two known defects excluded from I2 only.
+// decisionExempt marks the known defect excluded from I2 only.
 func (w world) decisionExempt(rule int) bool {
 	// Known defect: Policy checks lane 2 review before lane 3 globs, so an unapproved lane 2 PR touching lane 3 paths goes to Review.
-	if rule == 3 && w.lane == 2 && !w.approved && !w.automerge {
-		return true
-	}
-	// Known defect: a moving main resets the gate infrastructure failure count, so Next returns an error forever.
-	return rule == 8 && w.mainDrift
+	return rule == 3 && w.lane == 2 && !w.approved && !w.automerge
 }
 
 func propertyHandoff() *merge.Handoff {
