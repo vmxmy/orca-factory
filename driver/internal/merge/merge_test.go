@@ -246,6 +246,13 @@ func TestInfrastructureFailuresResetAndReplay(t *testing.T) {
 				h.snapshots[0].Head, h.snapshots[0].CIHead = "new-head", "new-head"
 			case "main":
 				h.snapshots[0].Main = "new-main"
+				c = New(h, c.git, gate, c.validations, nil)
+				if err := c.Enqueue(r); err != nil {
+					t.Fatal(err)
+				}
+				if got := next(t, c, r.Repository); got.Status != Waiting || got.Rounds != 1 {
+					t.Fatalf("main advance after infrastructure failure charged no catch-up round: %+v", got)
+				}
 			case "green":
 				gate.err = nil
 				attempt(Merged)

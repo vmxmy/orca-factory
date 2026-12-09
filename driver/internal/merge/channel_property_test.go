@@ -153,12 +153,6 @@ func (w world) expected() (merge.Status, int) {
 	return merge.Merged, 13
 }
 
-// decisionExempt marks the known defect excluded from I2 only.
-func (w world) decisionExempt(rule int) bool {
-	// Known defect: a moving main resets the gate infrastructure failure count, so Next returns an error forever.
-	return rule == 8 && w.mainDrift
-}
-
 func propertyHandoff() *merge.Handoff {
 	return &merge.Handoff{Identifier: "OF-1", Unit: "executor", Repository: propertyRepo, PR: propertyPR, Head: propertyHead}
 }
@@ -409,7 +403,7 @@ func runWorld(t *testing.T, w world) []string {
 	if (outcome == merge.Merged) != (preSquash && w.squash == squashOK) {
 		fail("I1: outcome %s, preSquash %t, squash %s", outcome, preSquash, w.squash)
 	}
-	if outcome != want && !w.decisionExempt(rule) {
+	if outcome != want {
 		fail("I2: rule %d after %d calls got %s, want %s", rule, calls, outcome, want)
 	}
 	return violations
