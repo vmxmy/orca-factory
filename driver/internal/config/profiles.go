@@ -197,6 +197,10 @@ func parseProfiles(data []byte) (profileFile, error) {
 				if _, err := TierChain(value); err != nil {
 					return profileFile{}, fmt.Errorf("profiles.toml: profile %s key %s: %w", name, key, err)
 				}
+			case "AGENT_FEISHU_BASE":
+				if _, _, err := FeishuBase(value); err != nil {
+					return profileFile{}, fmt.Errorf("profiles.toml: profile %s key %s: %w", name, key, err)
+				}
 			default:
 				if !tierKey.MatchString(key) {
 					return profileFile{}, fmt.Errorf("profiles.toml: unknown key profile.%s.%s", name, key)
