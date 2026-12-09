@@ -76,6 +76,7 @@ func TestDiscoverCoreModifiedReason(t *testing.T) {
 	cases := []struct {
 		name         string
 		checkOut     string
+		recorded     string
 		reasonJSON   string
 		doctorReason string
 	}{
@@ -114,6 +115,16 @@ func TestDiscoverCoreModifiedReason(t *testing.T) {
 			reasonJSON:   `"Reason":"check 失败"`,
 			doctorReason: "config_invalid",
 		},
+		// Recorded 2026-12-09 with `bin/orca-factory check --ref origin/main <temp clone>`:
+		// a clone of factory 6d13f51 with local edits to gate.sh and
+		// constitution/workflow.md committed and origin/main pointed at that
+		// commit; steps in driver/CONTRACTS.md, external contracts table (OF-770 row).
+		{
+			name:         "recorded check output",
+			recorded:     "orca-factory-check-core-modified",
+			reasonJSON:   `"Reason":"core 副本被本地修改","CoreModified":["constitution/workflow.md","gate.sh"]`,
+			doctorReason: "core_modified: constitution/workflow.md, gate.sh",
+		},
 	}
 
 	for _, tc := range cases {
@@ -130,15 +141,21 @@ func TestDiscoverCoreModifiedReason(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			outFile := filepath.Join(factory, "check.out")
-			if err := os.WriteFile(outFile, []byte(tc.checkOut), 0o600); err != nil {
-				t.Fatal(err)
-			}
 			binDir := filepath.Join(factory, "bin")
 			if err := os.MkdirAll(binDir, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			script := fmt.Sprintf("#!/bin/sh\ncat %q\nexit 1\n", outFile)
+			var script string
+			if tc.recorded != "" {
+				script = fmt.Sprintf("#!/bin/sh\ncat %q\nexit \"$(cat %q)\"\n",
+					recordedPath(t, tc.recorded+".stdout"), recordedPath(t, tc.recorded+".exit"))
+			} else {
+				outFile := filepath.Join(factory, "check.out")
+				if err := os.WriteFile(outFile, []byte(tc.checkOut), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				script = fmt.Sprintf("#!/bin/sh\ncat %q\nexit 1\n", outFile)
+			}
 			if err := os.WriteFile(filepath.Join(binDir, "orca-factory"), []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
