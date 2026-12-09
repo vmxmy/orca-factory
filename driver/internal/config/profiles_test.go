@@ -1,6 +1,8 @@
 package config
 
 import (
+	"bytes"
+	"log"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -76,24 +78,80 @@ func writeProfileTestFile(t *testing.T, path, body string) {
 	}
 }
 
-func TestProfilesRequireRestart(t *testing.T) {
+func TestProfilesReloadWithoutRestart(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	repo := t.TempDir()
-	writeProfileTestFile(t, filepath.Join(repo, "scripts/agent-gates/agent-graph.env"), "")
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
 	path := filepath.Join(home, ".config/orca-factory/profiles.toml")
-	writeProfileTestFile(t, path, "default='daily'\n[profile.daily]\nAGENT_TIER_DEFAULT='codex:original:low'\n")
-	first, err := LoadRepository(repo)
-	if err != nil {
+	apply := func(want string) {
+		t.Helper()
+		env := map[string]string{}
+		if _, _, err := ApplyProfile(env); err != nil {
+			t.Fatalf("ApplyProfile failed: %v", err)
+		}
+		if want == "" {
+			if value, ok := env["AGENT_TIER_DEFAULT"]; ok {
+				t.Fatalf("AGENT_TIER_DEFAULT = %q, want absent", value)
+			}
+			return
+		}
+		if got := env["AGENT_TIER_DEFAULT"]; got != want {
+			t.Fatalf("AGENT_TIER_DEFAULT = %q, want %q", got, want)
+		}
+	}
+
+	writeProfileTestFile(t, path, "default='daily'\n[profile.daily]\nAGENT_TIER_DEFAULT='codex:a:low'\n")
+	apply("codex:a:low")
+
+	writeProfileTestFile(t, path, "default='daily'\n[profile.daily]\nAGENT_TIER_DEFAULT='codex:b:low'\n")
+	apply("codex:b:low")
+
+	invalidCases := []struct {
+		body    string
+		wantErr string
+	}{
+		{
+			body:    "default = [",
+			wantErr: "invalid profiles.toml",
+		},
+		{
+			body:    "default='daily'\n[profile.daily]\nNOT_A_PROFILE_KEY='hidden-value'\n",
+			wantErr: "profiles.toml: unknown key profile.daily.NOT_A_PROFILE_KEY",
+		},
+		{
+			body:    "default='daily'\n[profile.daily]\nAGENT_TIER_DEFAULT='hidden-value'\n",
+			wantErr: "profiles.toml: profile daily key AGENT_TIER_DEFAULT requires agent:model:effort",
+		},
+	}
+	for _, tc := range invalidCases {
+		writeProfileTestFile(t, path, tc.body)
+		apply("codex:b:low")
+		apply("codex:b:low")
+	}
+
+	writeProfileTestFile(t, path, "default='daily'\n[profile.daily]\nAGENT_TIER_DEFAULT='codex:c:high'\n")
+	apply("codex:c:high")
+
+	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	writeProfileTestFile(t, path, "default='daily'\n[profile.daily]\nAGENT_TIER_DEFAULT='codex:changed:high'\n")
-	second, err := LoadRepository(repo)
-	if err != nil {
-		t.Fatal(err)
+	apply("")
+
+	logText := logs.String()
+	for _, tc := range invalidCases {
+		if count := strings.Count(logText, tc.wantErr); count != 1 {
+			t.Fatalf("log count for %q = %d, want 1\nlogs:\n%s", tc.wantErr, count, logText)
+		}
 	}
-	if first.Env["AGENT_TIER_DEFAULT"] != "codex:original:low" || second.Env["AGENT_TIER_DEFAULT"] != "codex:original:low" {
-		t.Fatalf("profile changed without restart: first=%v second=%v", first.Env, second.Env)
+	lines := strings.Split(strings.TrimSuffix(logText, "\n"), "\n")
+	if logText == "" || len(lines) != 3 {
+		t.Fatalf("log lines = %d, want 3\nlogs:\n%s", len(lines), logText)
+	}
+	if strings.Contains(logText, "hidden-value") {
+		t.Fatalf("logs leaked profile value:\n%s", logText)
 	}
 }
 

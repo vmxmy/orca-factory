@@ -48,10 +48,10 @@ type Config struct {
 	Tuning      Tuning
 }
 
-// Load reads ~/.config/orca-factory/driver.toml relative to the supplied home.
-// A missing machine file yields default limits. It lists no repositories:
-// serve discovers them (projects.Discover, OF-43).
-func Load(home string) (Config, error) {
+// LoadMachine reads ~/.config/orca-factory/driver.toml relative to the supplied
+// home without validating profiles.toml. A missing machine file yields default
+// limits. It lists no repositories: serve discovers them (projects.Discover, OF-43).
+func LoadMachine(home string) (Config, error) {
 	raw := struct {
 		Agents      map[string]AgentDef `toml:"agents"`
 		MaxInFlight int                 `toml:"max_in_flight"`
@@ -109,6 +109,16 @@ func Load(home string) (Config, error) {
 		result.FactoryRoot = filepath.Clean(root)
 	}
 	agentcli.Configure(raw.Agents)
+	return result, nil
+}
+
+// Load reads ~/.config/orca-factory/driver.toml and validates profiles.toml
+// relative to the supplied home.
+func Load(home string) (Config, error) {
+	result, err := LoadMachine(home)
+	if err != nil {
+		return Config{}, err
+	}
 	if _, err := loadProfiles(home); err != nil {
 		return Config{}, err
 	}

@@ -61,7 +61,7 @@ const (
 const doctorUsage = "Usage: orca-factory-driver doctor [--json] | doctor --bootstrap [--json]"
 
 // doctorChecks fixes the text output order; JSON keys are the same names.
-var doctorChecks = []string{"service_path", "version", "maintenance", "checkouts", "sync_prs", "ledger", "launches", "orca_runtime", "automation_refusals", "host_memory", "credentials", "models"}
+var doctorChecks = []string{"service_path", "version", "maintenance", "checkouts", "sync_prs", "ledger", "launches", "orca_runtime", "automation_refusals", "host_memory", "credentials", "models", "profiles"}
 
 var doctorServiceTools = []string{"go", "gh", "git", "orca"}
 var doctorCredentialNames = []string{"AGENT_FEISHU_APP_ID", "AGENT_FEISHU_APP_SECRET"}
@@ -151,7 +151,7 @@ func newDoctorProbe() (doctorProbe, error) {
 	if err != nil {
 		return doctorProbe{}, err
 	}
-	cfg, err := config.Load(home)
+	cfg, err := config.LoadMachine(home)
 	if err != nil {
 		return doctorProbe{}, err
 	}
@@ -225,6 +225,7 @@ func (p doctorProbe) run(ctx context.Context) healthReport {
 		"orca_runtime":        p.checkOrcaRuntime(),
 		"automation_refusals": p.checkAutomationRefusals(eligible),
 		"host_memory":         p.checkHostMemory(),
+		"profiles":            checkProfiles(),
 	}
 	if projectsErr != nil {
 		const reason = "项目发现失败，无法列出已接管项目"
@@ -327,6 +328,17 @@ func agentExecutables() []string {
 		}
 	}
 	return tools
+}
+
+func checkProfiles() healthCheck {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return unprobed("无法确定用户主目录")
+	}
+	if err := config.ProfilesError(home); err != nil {
+		return healthCheck{Status: healthFail, Reason: err.Error()}
+	}
+	return healthCheck{Status: healthOK, Reason: "profiles.toml 可用"}
 }
 
 func checkServicePath(env map[string]string, envErr error) healthCheck {
