@@ -3,6 +3,7 @@ package config
 import (
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -327,5 +328,80 @@ func TestModelRelayEnv(t *testing.T) {
 				t.Fatal("unexpected relay environment")
 			}
 		})
+	}
+}
+
+func TestLoadRepositoryReadsOriginMain(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	git := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
+	root := t.TempDir()
+	origin := filepath.Join(root, "origin.git")
+	repo := filepath.Join(root, "repo")
+	other := filepath.Join(root, "other")
+	git(root, "init", "--quiet", "--bare", "-b", "main", origin)
+	git(root, "clone", "--quiet", origin, repo)
+
+	envRel := filepath.Join("scripts", "agent-gates", "agent-graph.env")
+	writeProfileTestFile(t, filepath.Join(repo, envRel), "AGENT_MAX_IN_FLIGHT=2\n")
+	git(repo, "add", envRel)
+	git(repo, "commit", "--quiet", "-m", "init")
+	git(repo, "push", "--quiet", "origin", "HEAD:main")
+
+	git(root, "clone", "--quiet", origin, other)
+	writeProfileTestFile(t, filepath.Join(other, envRel), "AGENT_MAX_IN_FLIGHT=5\n")
+	git(other, "add", envRel)
+	git(other, "commit", "--quiet", "-m", "bump")
+	git(other, "push", "--quiet", "origin", "HEAD:main")
+
+	git(repo, "fetch", "--quiet", "origin", "main")
+	writeProfileTestFile(t, filepath.Join(repo, envRel), "AGENT_MAX_IN_FLIGHT=9\n")
+
+	got, err := LoadRepository(repo)
+	if err != nil || got.MaxInFlight != 5 {
+		t.Fatalf("lagging dirty checkout: MaxInFlight=%d err=%v, want 5 from origin/main", got.MaxInFlight, err)
+	}
+
+	local := filepath.Join(root, "local")
+	if err := os.MkdirAll(local, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(local, "init", "--quiet", "-b", "main")
+	writeProfileTestFile(t, filepath.Join(local, envRel), "AGENT_MAX_IN_FLIGHT=7\n")
+	gotLocal, err := LoadRepository(local)
+	if err != nil || gotLocal.MaxInFlight != 7 {
+		t.Fatalf("git repo without origin/main: MaxInFlight=%d err=%v, want 7 from worktree", gotLocal.MaxInFlight, err)
+	}
+
+	git(other, "rm", "--quiet", envRel)
+	git(other, "commit", "--quiet", "-m", "remove profile")
+	git(other, "push", "--quiet", "origin", "HEAD:main")
+	git(repo, "fetch", "--quiet", "origin", "main")
+
+	if gotDeleted, err := LoadRepository(repo); err == nil {
+		t.Fatalf("missing on origin/main fell back to worktree: %+v", gotDeleted)
+	}
+}
+
+func TestRecordedGitLogProfileCommitTime(t *testing.T) {
+	out, err := os.ReadFile("../../testdata/recorded/git-log-format-ci-agent-graph-env.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := parseProfileCommitTime(out)
+	if err != nil {
+		t.Fatalf("parse recorded git log %%cI output %q: %v", out, err)
+	}
+	if want := time.Date(2026, 12, 9, 2, 5, 17, 0, time.UTC); !got.Equal(want) {
+		t.Fatalf("commit time = %s, want %s", got, want)
+	}
+	if _, offset := got.Zone(); offset != 8*3600 {
+		t.Fatalf("zone offset = %d, want %d (+08:00)", offset, 8*3600)
 	}
 }

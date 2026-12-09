@@ -95,6 +95,10 @@ func discoverProjects(ctx context.Context, cfg config.Config, client *orca.Clien
 	if err != nil {
 		return projects.Result{}, nil, err
 	}
+	return discoverRepos(ctx, cfg, orcaRepos)
+}
+
+func discoverRepos(ctx context.Context, cfg config.Config, orcaRepos []orca.Repo) (result projects.Result, rows []issues.LedgerProject, err error) {
 	if cfg.FactoryRoot == "" {
 		return projects.Discover(ctx, orcaRepos, nil, nil, nil), nil, nil
 	}

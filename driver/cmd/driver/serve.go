@@ -158,11 +158,25 @@ func newServeWait(s *scheduler.Scheduler, stateRoot string) func(context.Context
 	}
 }
 
+const discoveryFetchTimeout = 30 * time.Second
+
 func projectSource(cfg config.Config) func(context.Context) (projects.Result, error) {
 	client := &orca.Client{Timeout: cfg.Tuning.Orca.CallTimeout}
 	warned := map[string]string{}
 	return func(ctx context.Context) (projects.Result, error) {
-		result, _, err := discoverProjects(ctx, cfg, client)
+		orcaRepos, err := client.RepoList(ctx)
+		if err != nil {
+			return projects.Result{}, err
+		}
+		for _, repo := range orcaRepos {
+			if _, statErr := os.Stat(filepath.Join(repo.Path, "scripts", "agent-gates", "agent-graph.env")); statErr != nil {
+				continue
+			}
+			if _, fetchErr := runGit(ctx, repo.Path, discoveryFetchTimeout, "fetch", "--quiet", "origin", "main"); fetchErr != nil {
+				runx.LoggerFrom(ctx).Warn("origin/main fetch failed", "path", repo.Path, "err", fetchErr)
+			}
+		}
+		result, _, err := discoverRepos(ctx, cfg, orcaRepos)
 		if err == nil {
 			warnRemoteMismatch(ctx, result.Eligible, warned)
 			for _, p := range result.Eligible {

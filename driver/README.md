@@ -319,12 +319,12 @@ jq -cR 'fromjson? | select(.time >= "2026-11-30T14:00" and .time < "2026-11-30T1
    - 日志：同一依赖、同一原因只在首次和此后每满 10 分钟各写一条 WARN `project discovery waiting for dependency; scheduling not started`，字段 `dependency` 与 `reason` 只含依赖名和原因类别（如 `Orca runtime_unavailable`），不含凭证或原始响应。其余重试写 Debug。
    `install` 生成的 serve 与飞书需求网关单元带 `RestartSec=10s` 和 `[Unit]` 段的 `StartLimitIntervalSec=0`：进程反复崩溃时 systemd 每 10s 重启一次，不因启动次数上限停在 failed。
    gh 的 GitHub 凭证存在桌面 login keyring 中。机器重启后，需登录桌面会话解锁 keyring；解锁前 gh 读不到凭证，doctor 的 `credentials` 报 fail，watch 会就此发出告警。
-2. serve 每 10 分钟重新发现一次。间隔不是每轮调度，因为每次发现都要读 Orca、飞书项目表并逐个运行 check。发现失败时保留上一次的项目集合，写一条 WARN。
+2. serve 每 10 分钟重新发现一次。间隔不是每轮调度，因为每次发现都要读 Orca、飞书项目表并逐个运行 check。发现前先列 Orca 仓库，对工作区存在 `scripts/agent-gates/agent-graph.env` 的每个仓库执行 `git -C <path> fetch --quiet origin main`（单仓超时 30 秒）；fetch 失败时写一条 WARN `origin/main fetch failed`（带 `path` 与 `err`），沿用本机已有的 `origin/main`，不报错也不拒绝仓库。只有 `projectSource` 路径（`serve`、`serve --dry-run`、`prune-workspaces`）会在发现前 fetch；其余一次性命令（`projects --json`、`doctor`、`gear`、`onboard`、飞书需求网关、`selftest --live`、`driver config`）不 fetch，直接读本机已有的 `origin/main`。发现失败时保留上一次的项目集合，写一条 WARN。
 3. 新加入的项目在下一次发现后开始领票。
 4. 项目移出可接管集合后，调度器停止领取该项目的新票（决策日志原因为 `retired`）。该项目的在途执行器、处置 Agent、合并通道与部署屏障照常推进到结束，不中断、不重派。该项目不再有在途票后，调度器停止读取它。
    serve 启动时与每次重新发现时，项目不可接管、但其 `agent-graph.env` 可读且声明飞书账本（与 `resume-deployment` 同一判据，OF-44）时，调度器读取该项目的账本（OF-98）。账本中有 driver 拥有的在途票（执行器、合并通道、处置 Agent、部署屏障）时，该项目按 `retired` 跟踪，规则同上，并写一条 WARN `project not taken over but has in-flight tickets`，带 `path`、`reason` 与 `tickets`（票号）；该项目在跟踪期间不重复写。没有在途票时不跟踪。读取账本失败时，失败原因并入该项目的 `project not taken over` 原因，下次发现重试。
 5. 发现结果中不接管的项目（含原因）变化时，每个项目写一条 WARN `project not taken over`，带 `path` 与 `reason`；结果不变不重复写。每次发现还写一条 INFO `projects discovered`，列出 `eligible` 与 `retired`；每轮调度的 `scheduler inspection` 摘要也带 `retired`。已接管项目的本机 origin 远端与 Orca 缓存的 canonicalKey 不再一致时（OF-56：登记后本机改了 origin，Orca 不会自动刷新），`projects --json` 的 `Eligible` 行上用 `RemoteMismatch` 标出规范化后的本机 origin，接管判定不受影响——这可能是有意的仓库迁移，由人决定是否处理；serve 对同一仓库的同一漂移只写一次 WARN `live remote drifted from Orca identity`，漂移恢复或变成另一个值时各重新评估一次。
-6. 已接管项目的 `agent-graph.env` 变更在下一次发现后比较新旧配置生效（OF-45）：账本身份键（`AGENT_ISSUE_BACKEND`、`AGENT_FEISHU_BASE`、`AGENT_FEISHU_PROJECT`、`AGENT_GH_REPO`）不变时，整条配置（含 `MaxInFlight`、`StaleHours`、`AGENT_SCOPE_AVOID` 等）热替换，写一条 INFO 列出变化的键名，不记值；账本身份键变化时保留旧配置继续运行，写一条 WARN 要求重启 serve 生效，同一变化只写一次。已冻结在合并交接、部署意图中的证据不受影响，继续按冻结值执行。
+6. 已接管项目 `origin/main` 上的 `agent-graph.env` 变更在合并后的下一次发现比较新旧配置生效（OF-45），主检出落后或工作区有未提交改动不影响读取，工作区改动不再热加载：账本身份键（`AGENT_ISSUE_BACKEND`、`AGENT_FEISHU_BASE`、`AGENT_FEISHU_PROJECT`、`AGENT_GH_REPO`）不变时，整条配置（含 `MaxInFlight`、`StaleHours`、`AGENT_SCOPE_AVOID` 等）热替换，写一条 INFO 列出变化的键名，不记值；账本身份键变化时保留旧配置继续运行，写一条 WARN 要求重启 serve 生效，同一变化只写一次。已冻结在合并交接、部署意图中的证据不受影响，继续按冻结值执行。
 7. check 结果分三态（OF-53）。退出 0 表示 core 副本一致。退出 3 表示 core 落后：每个与当前 `core/` 不一致的文件都等于 factory git 历史中该路径的某个已提交版本，或是 core 新增而副本缺失，或是 core 已删除而副本仍等于某个已提交版本（`update` 删除它），`check` 对这些文件输出 `check: BEHIND   <文件>`。其他非零退出（本地改动的 `DIFFERS`/`OVERRIDDEN`、遗留占位、缺项目文件）判为「check 失败」，不接管。core 落后的项目仍可接管，`projects --json` 的 `CoreBehind` 列出落后文件；落后文件集合变化时每个项目写一条 WARN `project core behind`，不变不重复写。check 通过但 `agent-graph.env` 读取失败（包括值在单引号外含 `$`）时，不接管原因为「配置无效：<错误>」；错误点名键名，不含值。
 8. serve 对 core 落后的已接管项目自动开同步 PR（OF-53）。每次发现都执行，以下判定保证同一 factory 版本只开一次：
    1. 取 factory 检出的短 SHA，分支名为 `chore/orca-factory-core-sync-<短SHA>`。
@@ -1138,7 +1138,7 @@ Agent 可在回复中输出 `intake-query-v1` 结构块，请求只读运行证�
 | op | 来源 | 返回 |
 | --- | --- | --- |
 | `status` | `driver status` 推送快照 | 本项目各票的归属、阶段、stage、blockedReason、队列与部署状态 |
-| `config` | 查询时读取的项目 `agent-graph.env` 与维护状态 | 各角色模型档位、候选与 lane 相关限制、维护模式；`sourceGeneratedAt` 是文件修改时间，不证明调度器已采用该配置 |
+| `config` | 查询时读取的项目 `origin/main` 上 `agent-graph.env`（无 `origin/main` 时为工作区文件）与维护状态 | 各角色模型档位、候选与 lane 相关限制、维护模式；`sourceGeneratedAt` 是该文件在 `origin/main` 上最后一次提交的时间（无 `origin/main` 时为文件修改时间），不证明调度器已采用该配置 |
 | `maintenance` | `driver maintenance status` | 维护模式、`writersActive`、`sessionsActive` |
 | `ticket` | 本项目账本实时读取 | 状态、标签、依赖、纳管、held、链接，以及账本归属事件推出的归属与阶段 |
 | `logs` | 本项目 executor/resolver 日志，以及 `repo` 为本项目检出路径或 `repository` 为本项目 `AGENT_GH_REPO` 的 scheduler 记录 | 必要事件字段，凭据形态文本已脱敏；executor/resolver 日志只带仓库名，账本项目行（含停用）或本机仓库中另有同名仓库时，只读 scheduler 记录并注明 |

@@ -1,12 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -16,6 +20,8 @@ import (
 	"github.com/vmxmy/orca-factory/driver/internal/issues"
 	"github.com/vmxmy/orca-factory/driver/internal/machine"
 	"github.com/vmxmy/orca-factory/driver/internal/orca"
+	"github.com/vmxmy/orca-factory/driver/internal/projects"
+	"github.com/vmxmy/orca-factory/driver/internal/runx"
 	"github.com/vmxmy/orca-factory/driver/internal/scheduler"
 	"github.com/vmxmy/orca-factory/driver/internal/status"
 )
@@ -426,5 +432,92 @@ func TestStatusBackendForwardsToday(t *testing.T) {
 	})
 	if !ok || source.TodayOutput(now).Merged != 3 {
 		t.Fatal("scheduler cannot read today through statusBackend")
+	}
+}
+
+func TestProjectSourceFetchesBeforeDiscovery(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := t.TempDir()
+	origin := filepath.Join(root, "origin.git")
+	repo := filepath.Join(root, "repo")
+	other := filepath.Join(root, "other")
+	gitIn(t, root, "init", "--quiet", "--bare", "-b", "main", origin)
+	gitIn(t, root, "clone", "--quiet", origin, repo)
+
+	envRel := filepath.Join("scripts", "agent-gates", "agent-graph.env")
+	writeEnv := func(dir, chat string) {
+		t.Helper()
+		full := filepath.Join(dir, envRel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		body := "AGENT_ISSUE_BACKEND=github\nAGENT_FEISHU_NOTIFY_CHAT=" + chat + "\n"
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeEnv(repo, "oc_old")
+	gitIn(t, repo, "add", envRel)
+	gitIn(t, repo, "commit", "--quiet", "-m", "init")
+	gitIn(t, repo, "push", "--quiet", "origin", "HEAD:main")
+
+	gitIn(t, root, "clone", "--quiet", origin, other)
+	writeEnv(other, "oc_new")
+	gitIn(t, other, "add", envRel)
+	merged := time.Date(2026, 11, 15, 12, 34, 56, 0, time.UTC)
+	commit := exec.Command("git", "-C", other, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "-m", "update chat")
+	commit.Env = append(os.Environ(), "GIT_COMMITTER_DATE="+merged.Format(time.RFC3339))
+	if out, err := commit.CombinedOutput(); err != nil {
+		t.Fatalf("git commit: %v\n%s", err, out)
+	}
+	gitIn(t, other, "push", "--quiet", "origin", "HEAD:main")
+
+	factory := t.TempDir()
+	factoryBin := filepath.Join(factory, "bin", "orca-factory")
+	if err := os.MkdirAll(filepath.Dir(factoryBin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(factoryBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_ORCA_BIN", fakeOrcaRepoList(t, repo, "github.com/example/repo"))
+
+	source := projectSource(config.Config{FactoryRoot: factory})
+	result, err := source(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Rejected) != 1 || result.Rejected[0].Reason != projects.ReasonLedgerNotFeishu || result.Rejected[0].Chat != "oc_new" {
+		t.Fatalf("result=%+v, want 1 rejected with ReasonLedgerNotFeishu and Chat=oc_new", result)
+	}
+	_, updatedAt, err := readProfile(repo)
+	if err != nil || !updatedAt.Equal(merged) {
+		t.Fatalf("readProfile time=%v err=%v, want %v", updatedAt, err, merged)
+	}
+
+	gitIn(t, repo, "remote", "set-url", "origin", filepath.Join(root, "missing.git"))
+	writeEnv(other, "oc_newer")
+	gitIn(t, other, "add", envRel)
+	gitIn(t, other, "commit", "--quiet", "-m", "newer chat")
+	gitIn(t, other, "push", "--quiet", "origin", "HEAD:main")
+
+	var logs bytes.Buffer
+	ctx := runx.WithLogger(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)))
+	result, err = source(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Rejected) != 1 || result.Rejected[0].Reason != projects.ReasonLedgerNotFeishu || result.Rejected[0].Chat != "oc_new" {
+		t.Fatalf("after failed fetch: result=%+v, want Chat=oc_new", result)
+	}
+	foundWarn := false
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, "level=WARN") && strings.Contains(line, "origin/main fetch failed") && strings.Contains(line, repo) {
+			foundWarn = true
+			break
+		}
+	}
+	if !foundWarn {
+		t.Fatalf("missing expected fetch WARN in logs:\n%s", logs.String())
 	}
 }
