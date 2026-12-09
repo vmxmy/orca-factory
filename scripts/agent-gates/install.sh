@@ -17,12 +17,8 @@ case "${AGENT_ISSUE_BACKEND:-}" in
   feishu) [[ -n "${AGENT_FEISHU_PROJECT:-}" ]] || fail "agent-graph.env: AGENT_FEISHU_PROJECT is empty" ;;
   *) fail 'AGENT_ISSUE_BACKEND must be github or feishu' ;;
 esac
-for v in AGENT_GH_REPO AGENT_MAX_IN_FLIGHT AGENT_RUN_WORKTREE_PREFIX AGENT_INSTALL_CMD AGENT_TIER_DEFAULT; do
+for v in AGENT_GH_REPO AGENT_MAX_IN_FLIGHT AGENT_RUN_WORKTREE_PREFIX AGENT_INSTALL_CMD; do
   [[ -n "${!v:-}" ]] || fail "agent-graph.env: $v is empty"
-done
-# Tiers are agent:model:effort (exactly two colons; agent non-empty, model may be empty).
-for v in AGENT_TIER_DEFAULT AGENT_TIER_STRONG; do
-  [[ "${!v:-}" =~ ^[^:]+:[^:]*:[^:]*$ ]] || fail "agent-graph.env: $v='${!v:-}' must be agent:model:effort (two colons, agent non-empty)"
 done
 for f in COORDINATOR.md COORDINATOR.project.md gate.sh prune-run-worktrees.sh wait-runs.sh; do
   [[ -f "$dir/$f" ]] || fail "missing $f"
