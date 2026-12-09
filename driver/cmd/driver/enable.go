@@ -60,10 +60,9 @@ func (e enabler) run(ctx context.Context, req intake.EnableRequest) (intake.Enab
 	if !merged {
 		return intake.EnableResult{}, errors.New("接入 PR 未合并（origin/main 上没有 scripts/agent-gates/agent-graph.env）")
 	}
-	// The merge fact lives on origin/main, but checker reads the local
-	// checkout, which nothing else moves after the onboarding PR merges
-	// (OF-195): fast-forward it first, or check inspects a checkout that
-	// still lacks scripts/agent-gates and enable always fails.
+	// Keep the local checkout on origin/main once the onboarding PR merges
+	// (OF-195) so checkout-based reads such as resolver roles see the merged
+	// files; check itself reads origin/main via --ref.
 	if err := fastForwardCheckout(ctx, req.Repo); err != nil {
 		return intake.EnableResult{}, fmt.Errorf("主检出未快进到 origin/main：%w", err)
 	}

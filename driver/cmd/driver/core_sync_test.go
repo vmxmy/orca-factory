@@ -40,10 +40,16 @@ func TestFactoryCheckerThreeStates(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			factory := t.TempDir()
-			writeExecutable(t, filepath.Join(factory, "bin", "orca-factory"), tc.script)
-			behind, err := factoryChecker(factory)(context.Background(), t.TempDir())
+			repo := t.TempDir()
+			argsFile := filepath.Join(factory, "args")
+			writeExecutable(t, filepath.Join(factory, "bin", "orca-factory"), fmt.Sprintf("printf '%%s\\n' \"$*\" > %q\n%s", argsFile, tc.script))
+			behind, err := factoryChecker(factory)(context.Background(), repo)
 			if (err != nil) != tc.failed || !slices.Equal(behind, tc.behind) {
 				t.Fatalf("behind=%v err=%v, want behind=%v failed=%v", behind, err, tc.behind, tc.failed)
+			}
+			got, readErr := os.ReadFile(argsFile)
+			if readErr != nil || strings.TrimSpace(string(got)) != "check --ref origin/main "+repo {
+				t.Fatalf("args=%q err=%v, want check --ref origin/main %s", string(got), readErr, repo)
 			}
 		})
 	}

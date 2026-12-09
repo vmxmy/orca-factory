@@ -325,7 +325,7 @@ jq -cR 'fromjson? | select(.time >= "2026-11-30T14:00" and .time < "2026-11-30T1
    serve 启动时与每次重新发现时，项目不可接管、但其 `agent-graph.env` 可读且声明飞书账本（与 `resume-deployment` 同一判据，OF-44）时，调度器读取该项目的账本（OF-98）。账本中有 driver 拥有的在途票（执行器、合并通道、处置 Agent、部署屏障）时，该项目按 `retired` 跟踪，规则同上，并写一条 WARN `project not taken over but has in-flight tickets`，带 `path`、`reason` 与 `tickets`（票号）；该项目在跟踪期间不重复写。没有在途票时不跟踪。读取账本失败时，失败原因并入该项目的 `project not taken over` 原因，下次发现重试。
 5. 发现结果中不接管的项目（含原因）变化时，每个项目写一条 WARN `project not taken over`，带 `path` 与 `reason`；结果不变不重复写。每次发现还写一条 INFO `projects discovered`，列出 `eligible` 与 `retired`；每轮调度的 `scheduler inspection` 摘要也带 `retired`。已接管项目的本机 origin 远端与 Orca 缓存的 canonicalKey 不再一致时（OF-56：登记后本机改了 origin，Orca 不会自动刷新），`projects --json` 的 `Eligible` 行上用 `RemoteMismatch` 标出规范化后的本机 origin，接管判定不受影响——这可能是有意的仓库迁移，由人决定是否处理；serve 对同一仓库的同一漂移只写一次 WARN `live remote drifted from Orca identity`，漂移恢复或变成另一个值时各重新评估一次。
 6. 已接管项目 `origin/main` 上的 `agent-graph.env` 变更在合并后的下一次发现比较新旧配置生效（OF-45），主检出落后或工作区有未提交改动不影响读取，工作区改动不再热加载：账本身份键（`AGENT_ISSUE_BACKEND`、`AGENT_FEISHU_BASE`、`AGENT_FEISHU_PROJECT`、`AGENT_GH_REPO`）不变时，整条配置（含 `MaxInFlight`、`StaleHours`、`AGENT_SCOPE_AVOID` 等）热替换，写一条 INFO 列出变化的键名，不记值；账本身份键变化时保留旧配置继续运行，写一条 WARN 要求重启 serve 生效，同一变化只写一次。已冻结在合并交接、部署意图中的证据不受影响，继续按冻结值执行。
-7. check 结果分三态（OF-53）。退出 0 表示 core 副本一致。退出 3 表示 core 落后：每个与当前 `core/` 不一致的文件都等于 factory git 历史中该路径的某个已提交版本，或是 core 新增而副本缺失，或是 core 已删除而副本仍等于某个已提交版本（`update` 删除它），`check` 对这些文件输出 `check: BEHIND   <文件>`。其他非零退出（本地改动的 `DIFFERS`/`OVERRIDDEN`、遗留占位、缺项目文件）判为「check 失败」，不接管。core 落后的项目仍可接管，`projects --json` 的 `CoreBehind` 列出落后文件；落后文件集合变化时每个项目写一条 WARN `project core behind`，不变不重复写。check 通过但 `agent-graph.env` 读取失败（包括值在单引号外含 `$`）时，不接管原因为「配置无效：<错误>」；错误点名键名，不含值。
+7. check 结果分三态（OF-53）。发现运行 `<factory_root>/bin/orca-factory check --ref origin/main <仓库路径>`，候选仓库的 `scripts/agent-gates/` 与 factory 的 `core/`（含历史与退役清单）两侧都按 `origin/main` 只读 git 对象，主检出落后或有未提交改动不影响结论；同步 PR 合并并 fetch 后，下一次发现不再报 BEHIND。退出 0 表示 core 副本一致。退出 3 表示 core 落后：每个与当前 `core/` 不一致的文件都等于 factory git 历史中该路径的某个已提交版本，或是 core 新增而副本缺失，或是 core 已删除而副本仍等于某个已提交版本（`update` 删除它），`check` 对这些文件输出 `check: BEHIND   <文件>`。其他非零退出（本地改动的 `DIFFERS`/`OVERRIDDEN`、遗留占位、缺项目文件）判为「check 失败」，不接管。core 落后的项目仍可接管，`projects --json` 的 `CoreBehind` 列出落后文件；落后文件集合变化时每个项目写一条 WARN `project core behind`，不变不重复写。check 通过但 `agent-graph.env` 读取失败（包括值在单引号外含 `$`）时，不接管原因为「配置无效：<错误>」；错误点名键名，不含值。
 8. serve 对 core 落后的已接管项目自动开同步 PR（OF-53）。每次发现都执行，以下判定保证同一 factory 版本只开一次：
    1. 取 factory 检出的短 SHA，分支名为 `chore/orca-factory-core-sync-<短SHA>`。
    2. 该仓库 origin 已有这个分支，或本仓库自己（非 fork，head 仓库即目标仓库）的该分支已有未合并 PR，则跳过。本仓库其他 `chore/orca-factory-core-sync-` 开头的未合并 PR 属于旧 factory 版本，先按 PR 编号 `gh pr close --delete-branch` 关闭再继续。fork 开的同名 PR 既不算已存在，也不会被关闭（OF-120：无人合并时旧同步 PR 不再让项目永远停在旧 core）。
@@ -340,7 +340,7 @@ jq -cR 'fromjson? | select(.time >= "2026-11-30T14:00" and .time < "2026-11-30T1
 
       第 1 条核对过后，检查、合并与回读都按 PR 编号进行。任一条件不满足就不合并，写 WARN `core sync failed` 说明原因，下一次发现重试；同一项目、同一 PR、同一原因只写一次 WARN，原因变化或合并成功后重新计。PR 已是 `MERGED` 时直接返回，不报错。
    6. 删除本地 worktree。失败只写 WARN `core sync failed`，下一次发现重试。
-9. serve 每次发现后，把每个已接管项目自己的检出快进到 origin/main（OF-121）：只在检出位于 `main` 且无已跟踪改动时 `git merge --ff-only`，否则写 WARN `checkout not fast-forwarded` 并保持原样。处置 Agent 的角色文件与 core 检查都读这个检出，过期检出会让已合并的角色改动不生效，并让 check 误报 core 落后。
+9. serve 每次发现后，把每个已接管项目自己的检出快进到 origin/main（OF-121）：只在检出位于 `main` 且无已跟踪改动时 `git merge --ff-only`，否则写 WARN `checkout not fast-forwarded` 并保持原样。处置 Agent 的角色文件读这个检出，过期检出会让已合并的角色改动不生效。
 
 人工核对用 `orca-factory-driver projects --json`：它运行同一发现函数，结果即调度器下一次发现得到的接管集合。`serve --dry-run` 先打印 `project eligible` / `project rejected` 行，再推演一轮。`resolve` 读取当前目录仓库的 `agent-graph.env`；`selftest --live` 运行一次发现。`resume-deployment` 不运行发现（OF-44）：它不联立飞书项目表、不跑流水线 check，而是直接枚举本机 Orca 仓库清单中每个 `agent-graph.env` 可读且声明飞书账本（`AGENT_ISSUE_BACKEND=feishu` 且 `AGENT_FEISHU_BASE` 非空）的仓库。项目移出可接管集合后（未启用、项目表无对应行、check 变红等任意原因），只要其 `agent-graph.env` 还在且声明飞书账本，`resume-deployment` 仍能找到并处置其部署屏障，不必先恢复项目表启用状态。
 
@@ -394,7 +394,7 @@ flowchart LR
     G2 --> H[话题回复“已启用 前缀 名称，下次项目发现后接管”<br/>清理有残留时附带原因]
 ```
 
-点击按钮不依赖卡片渲染时的判定：按钮本身携带目标仓库的本机检出路径、远端、编号前缀与名称，生效前总是重新校验“接入 PR 已合并”（目标仓库 `origin/main` 上存在 `scripts/agent-gates/agent-graph.env`，用 `git ls-tree` 读取，不依赖本机检出当前所在分支）与“本仓库 check 通过”；任一条件不满足都只回复具体原因，不写项目表。两项校验之间（OF-195），driver 先把本机检出快进到刚 fetch 的 `origin/main`（要求检出在 `main` 分支且无已跟踪改动，否则报“未快进”并放弃，不写项目表），check 读的就是这份快进后的检出，不会因为本地还停在接入前而误判失败。两项校验都通过时，driver 经 factory 的飞书账本把该行 `启用` 改为 `true`，并在飞书「事件」表写一条记录（不关联任何票据），正文含操作者 open_id 与 RFC3339 时间。已经是 `启用=true` 的行再次点击直接复用现值，不重复写表或事件，保证重复点击幂等。不提供“停用”按钮；停用仍只能在项目表手动取消勾选。
+点击按钮不依赖卡片渲染时的判定：按钮本身携带目标仓库的本机检出路径、远端、编号前缀与名称，生效前总是重新校验“接入 PR 已合并”（目标仓库 `origin/main` 上存在 `scripts/agent-gates/agent-graph.env`，用 `git ls-tree` 读取，不依赖本机检出当前所在分支）与“本仓库 check 通过”；任一条件不满足都只回复具体原因，不写项目表。两项校验之间（OF-195），driver 先把本机检出快进到刚 fetch 的 `origin/main`（要求检出在 `main` 分支且无已跟踪改动，否则报“未快进”并放弃，不写项目表）；随后的 check 读刚 fetch 的 `origin/main`（`check --ref origin/main`），不读本机检出工作区。两项校验都通过时，driver 经 factory 的飞书账本把该行 `启用` 改为 `true`，并在飞书「事件」表写一条记录（不关联任何票据），正文含操作者 open_id 与 RFC3339 时间。已经是 `启用=true` 的行再次点击直接复用现值，不重复写表或事件，保证重复点击幂等。不提供“停用”按钮；停用仍只能在项目表手动取消勾选。
 
 同一套校验也可从命令行驱动（OF-195）：`orca-factory-driver enable --repo <本机检出路径>`。命令先在 Orca 仓库清单中按路径匹配该仓库取其 canonicalKey（不用项目发现：发现读的正是这份尚未快进的检出，会把要启用的仓库本身拒掉），随后与按钮完全相同地复核合并、快进、check、写表与清理；成功把结果 JSON 输出到 stdout，失败原因写 stderr 并以非 0 退出。
 
@@ -902,7 +902,7 @@ intake 的拒读 settings 增加 `Read(/proc/**)`。测试只断言该字符串�
 `~/.config/orca-factory/driver.toml` 除了 `max_in_flight`、`factory_root`、`[token_bucket]` 之外，还可以在 `[scheduler]`、`[github]`、`[orca]`、`[ledger]` 各节里覆盖驱动器的硬参数。每节只写要改的字典，其余保留内置默认值。时长用 TOML 字符串（如 `"5m"`、`"30s"`），比例用 0 到 1 的小数。已部署 driver.toml 中残留的 `[linear]` 节不再被读取，加载时忽略，可以删除。
 
 `factory_root`（支持 `~/` 展开）是本机 orca-factory 生产检出路径，
-调度器与飞书需求网关的项目发现（OF-42、OF-43）用它运行 `<factory_root>/bin/orca-factory check <仓库路径>`
+调度器与飞书需求网关的项目发现（OF-42、OF-43）用它运行 `<factory_root>/bin/orca-factory check --ref origin/main <仓库路径>`
 核对候选仓库的流水线；缺省时发现结果把全部仓库判为不接管，调度器不领任何票。
 `repositories` 已删除（OF-43）。旧文件中残留的该键被忽略，不影响加载；部署后从 `driver.toml` 删去即可。
 
@@ -1175,7 +1175,7 @@ Agent 可在回复中输出 `intake-query-v1` 结构块，请求只读运行证�
 网关与调度器使用同一项目来源：每个新话题（不带 `thread_id` 的根消息）
 开始前，网关重新跑一次项目发现（`driver/internal/projects` 的 `Discover`，OF-42），
 联立本机 Orca 的仓库清单（`orca repo list`）、飞书多维表格项目表（`项目` 表）与各仓库
-自己的流水线 check（`<factory_root>/bin/orca-factory check <仓库路径>`），得到可接管
+自己的流水线 check（`<factory_root>/bin/orca-factory check --ref origin/main <仓库路径>`），得到可接管
 与不接管（附原因）两个列表，并把结果按编号前缀合并进路由集合——已经选定某项目的
 话题不因另一个话题触发的重新发现而失去绑定。这样新增/新启用的项目或新接入的本机
 Orca 仓库无需改配置或重启网关即可路由；人工核对用 `orca-factory-driver projects --json`。

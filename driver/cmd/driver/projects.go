@@ -28,7 +28,7 @@ const checkExitBehind = 3
 // its `check: BEHIND   <file>` lines when it exits checkExitBehind.
 func factoryChecker(factoryRoot string) projects.Checker {
 	return func(ctx context.Context, path string) ([]string, error) {
-		out, err := runx.Run(ctx, runx.Spec{Path: filepath.Join(factoryRoot, "bin", "orca-factory"), Args: []string{"check", path}, Timeout: 2 * time.Minute})
+		out, err := runx.Run(ctx, runx.Spec{Path: filepath.Join(factoryRoot, "bin", "orca-factory"), Args: []string{"check", "--ref", "origin/main", path}, Timeout: 2 * time.Minute})
 		if err == nil {
 			return nil, nil
 		}
