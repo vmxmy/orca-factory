@@ -1,0 +1,24 @@
+check: ok       agent-graph.sh
+check: ok       constitution/constitution.md
+check: ok       constitution/engineering.md
+check: ok       constitution/handoffs.md
+check: OVERRIDDEN constitution/workflow.md (shared clause must match core; put project rules in constitution/local-*.md)
+check: ok       COORDINATOR.md
+check: DIFFERS  gate.sh
+check: ok       gate.test.sh
+check: ok       install.sh
+check: ok       issues.sh
+check: ok       issues.test.sh
+check: ok       ledger.sh
+check: ok       prune-run-worktrees.sh
+check: ok       roles/coordinator.md
+check: ok       roles/correction.md
+check: ok       roles/driver-worker.md
+check: ok       roles/intake-chat.md
+check: ok       roles/intake.md
+check: ok       roles/onboard.md
+check: ok       roles/README.md
+check: ok       roles/resolver.md
+check: ok       roles/reviewer.md
+check: ok       roles/worker.md
+check: ok       wait-runs.sh
