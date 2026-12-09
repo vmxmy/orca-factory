@@ -29,10 +29,6 @@ rc=0
 ( unset AGENT_ISSUE_BACKEND; bash "$entry" issues issue ZII-1 --json ) > "$tmp/out" 2> "$tmp/err" || rc=$?
 [[ "$rc" == 2 && ! -s "$TEST_CALLS" ]] || fail 'absent backend must fail before external calls'
 grep -q '^AGENT_ISSUE_BACKEND=github' "$factory/templates/agent-graph.env.example" || fail 'new template must select github'
-: > "$TEST_CALLS"
-rc=0
-AGENT_ISSUE_BACKEND=feishu AGENT_FEISHU_BASE= bash "$entry" issues issue ZII-1 --json > "$tmp/out" 2> "$tmp/err" || rc=$?
-[[ "$rc" != 0 && ! -s "$TEST_CALLS" ]] && grep -q AGENT_FEISHU_BASE "$tmp/err" || fail 'feishu backend must require AGENT_FEISHU_BASE before external calls'
 echo 'issues.test: backend selection PASS'
 cat > "$tmp/bin/orca-factory-driver" <<'STUB'
 #!/usr/bin/env bash
@@ -52,6 +48,9 @@ chmod +x "$tmp/bin/orca-factory-driver"
 : > "$TEST_CALLS"
 DRIVER_FAIL=9 AGENT_ISSUE_BACKEND=feishu AGENT_FEISHU_BASE=BASE_TOKEN bash "$entry" issues issue ZII-1 --json > "$tmp/out" 2> "$tmp/err" || rc=$?
 [[ "$(cat "$TEST_CALLS")" == 'issues read --id ZII-1 --json' ]] || fail 'feishu backend must use the native driver CLI'
+: > "$TEST_CALLS"
+( unset AGENT_FEISHU_BASE; DRIVER_FAIL=9 AGENT_ISSUE_BACKEND=feishu bash "$entry" issues issue ZII-1 --json ) > "$tmp/out" 2> "$tmp/err" || true
+[[ "$(cat "$TEST_CALLS")" == 'issues read --id ZII-1 --json' ]] || fail 'feishu backend without AGENT_FEISHU_BASE must leave the base to the driver profile overlay'
 export ISSUES_FIXTURE="$tmp/issues.json" AGENT_ISSUE_BACKEND=github AGENT_DRIVER_BIN="$tmp/bin/orca-factory-driver"
 cat > "$ISSUES_FIXTURE" <<'JSON'
 {"ok":true,"result":{"complete":true,"issues":[{"id":"legacy-uuid","identifier":"ZII-1","number":7,"url":"https://github.com/owner/repo/issues/7","title":"held","description":"## SCOPE\ncore/a.sh","state":{"name":"Todo","type":"unstarted"},"labels":{"nodes":[{"name":"ready-for-agent"},{"name":"auto-failed"}],"pageInfo":{"hasNextPage":false}},"comments":{"nodes":[],"pageInfo":{"hasNextPage":false}},"relations":{"nodes":[],"pageInfo":{"hasNextPage":false}},"inverseRelations":{"nodes":[],"pageInfo":{"hasNextPage":false}},"blockedBy":[],"commentsComplete":true,"complete":true}]}}
@@ -161,7 +160,13 @@ grep -q 'profile valid (backend feishu)' "$tmp/out" || fail 'Feishu install did 
 ! grep -q '^automations ' "$TEST_CALLS" || fail 'Feishu install touched Orca automations'
 
 sed -i '/^AGENT_FEISHU_BASE=/d' "$feishu_repo/scripts/agent-gates/agent-graph.env"
+: > "$TEST_CALLS"
+( unset AGENT_FEISHU_BASE; bash "$feishu_repo/scripts/agent-gates/install.sh" --dry-run ) > "$tmp/out" 2> "$tmp/err" \
+  || { cat "$tmp/err"; fail 'missing AGENT_FEISHU_BASE must leave validation to the driver'; }
+grep -Fxq 'issues validate --json' "$TEST_CALLS" || fail 'install without AGENT_FEISHU_BASE must delegate validation to the driver'
+
+sed -i '/^AGENT_FEISHU_PROJECT=/d' "$feishu_repo/scripts/agent-gates/agent-graph.env"
 rc=0
-bash "$feishu_repo/scripts/agent-gates/install.sh" --dry-run > "$tmp/out" 2> "$tmp/err" || rc=$?
-[[ "$rc" != 0 ]] && grep -q 'AGENT_FEISHU_BASE' "$tmp/err" || fail 'missing AGENT_FEISHU_BASE must fail install with the key name'
+( unset AGENT_FEISHU_BASE AGENT_FEISHU_PROJECT; bash "$feishu_repo/scripts/agent-gates/install.sh" --dry-run ) > "$tmp/out" 2> "$tmp/err" || rc=$?
+[[ "$rc" != 0 ]] && grep -q 'AGENT_FEISHU_PROJECT' "$tmp/err" || fail 'missing AGENT_FEISHU_PROJECT must fail install with the key name'
 echo 'issues.test: Feishu install dry-run PASS'

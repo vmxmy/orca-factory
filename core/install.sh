@@ -14,10 +14,7 @@ orca status --json | jq -e '.ok == true' >/dev/null || fail "Orca app is not run
 set -a; . "$dir/agent-graph.env"; set +a
 case "${AGENT_ISSUE_BACKEND:-}" in
   github) ;;
-  feishu)
-    for v in AGENT_FEISHU_BASE AGENT_FEISHU_PROJECT; do
-      [[ -n "${!v:-}" ]] || fail "agent-graph.env: $v is empty"
-    done ;;
+  feishu) [[ -n "${AGENT_FEISHU_PROJECT:-}" ]] || fail "agent-graph.env: AGENT_FEISHU_PROJECT is empty" ;;
   *) fail 'AGENT_ISSUE_BACKEND must be github or feishu' ;;
 esac
 for v in AGENT_GH_REPO AGENT_MAX_IN_FLIGHT AGENT_RUN_WORKTREE_PREFIX AGENT_INSTALL_CMD AGENT_TIER_DEFAULT; do
