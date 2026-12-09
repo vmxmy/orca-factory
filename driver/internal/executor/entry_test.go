@@ -298,3 +298,49 @@ func TestCorrectionTierFollowsChain(t *testing.T) {
 		})
 	}
 }
+
+func TestExecUsesProfileFeishuBase(t *testing.T) {
+	const profileBase = "https://example.feishu.cn/base/PROFILEBASE"
+	for _, tc := range []struct {
+		name  string
+		extra string
+		want  string
+	}{
+		{name: "profile", want: profileBase},
+		{name: "repository", extra: "AGENT_FEISHU_BASE=REPOBASE\n", want: "REPOBASE"},
+		{name: "repository empty", extra: "AGENT_FEISHU_BASE=\n", want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("AGENT_DRIVER_STATE_ROOT", "")
+			repo := t.TempDir()
+			envBody := "AGENT_GH_REPO=owner/repo\n" +
+				"AGENT_ROLE_REVIEWER_CMD='review command'\n" +
+				"AGENT_TIER_DEFAULT=codex:model:high\n" +
+				"AGENT_ISSUE_BACKEND=feishu\n" +
+				"AGENT_FEISHU_PROJECT=github.com/owner/repo\n" + tc.extra
+			for path, body := range map[string]string{
+				filepath.Join(home, ".config/orca-factory/profiles.toml"):  "default='daily'\n[profile.daily]\nAGENT_FEISHU_BASE='" + profileBase + "'\n",
+				filepath.Join(repo, "scripts/agent-gates/agent-graph.env"): envBody,
+			} {
+				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			exec, store, err := repositoryExecutor(context.Background(), repo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if store["AGENT_FEISHU_BASE"] != tc.want {
+				t.Fatalf("store[AGENT_FEISHU_BASE] = %q, want %q", store["AGENT_FEISHU_BASE"], tc.want)
+			}
+			if exec.Config.Env["AGENT_FEISHU_BASE"] != tc.want {
+				t.Fatalf("Config.Env[AGENT_FEISHU_BASE] = %q, want %q", exec.Config.Env["AGENT_FEISHU_BASE"], tc.want)
+			}
+		})
+	}
+}

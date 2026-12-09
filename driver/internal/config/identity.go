@@ -1,6 +1,33 @@
 package config
 
-import "sort"
+import (
+	"errors"
+	"net/url"
+	"slices"
+	"sort"
+	"strings"
+)
+
+// FeishuBase accepts a base token or a Base URL whose path carries /base/<token>.
+func FeishuBase(raw string) (token, baseURL string, err error) {
+	if !strings.Contains(raw, "/") {
+		if raw == "" {
+			return "", "", errors.New("AGENT_FEISHU_BASE required")
+		}
+		return raw, "", nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return "", "", errors.New("invalid AGENT_FEISHU_BASE URL")
+	}
+	segments := strings.Split(strings.Trim(u.Path, "/"), "/")
+	i := slices.Index(segments, "base")
+	if i < 0 || i+1 >= len(segments) || segments[i+1] == "" {
+		return "", "", errors.New("AGENT_FEISHU_BASE URL lacks /base/<token>")
+	}
+	token = segments[i+1]
+	return token, u.Scheme + "://" + u.Host + "/base/" + token, nil
+}
 
 // LedgerIdentityKeys select a repository's ledger backend and target project.
 // A repository's bound GitHub/Feishu client keeps using the value it

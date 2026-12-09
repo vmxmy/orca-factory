@@ -268,3 +268,96 @@ func TestProfileAcceptsCorrectionFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestProfileSuppliesFeishuBase(t *testing.T) {
+	const (
+		profileURL   = "https://example.feishu.cn/base/PROFILEBASE?table=tbl1"
+		profileToken = "PROFILEBASE"
+	)
+	for _, tc := range []struct {
+		name        string
+		profileBase string
+		repoEnv     string
+		wantValue   string
+		wantSource  string
+		wantErr     bool
+	}{
+		{
+			name:        "profile URL",
+			profileBase: profileURL,
+			repoEnv:     "AGENT_ISSUE_BACKEND=feishu\n",
+			wantValue:   profileURL,
+			wantSource:  "profile:daily",
+		},
+		{
+			name:        "profile token",
+			profileBase: profileToken,
+			repoEnv:     "AGENT_ISSUE_BACKEND=feishu\n",
+			wantValue:   profileToken,
+			wantSource:  "profile:daily",
+		},
+		{
+			name:        "repository overrides profile",
+			profileBase: profileURL,
+			repoEnv:     "AGENT_ISSUE_BACKEND=feishu\nAGENT_FEISHU_BASE=REPOBASE\n",
+			wantValue:   "REPOBASE",
+			wantSource:  "repository",
+		},
+		{
+			name:        "repository empty blocks profile",
+			profileBase: profileURL,
+			repoEnv:     "AGENT_ISSUE_BACKEND=feishu\nAGENT_FEISHU_BASE=\n",
+			wantValue:   "",
+			wantSource:  "repository",
+		},
+		{
+			name:        "invalid http URL",
+			profileBase: "http://example.feishu.cn/base/SECRETBASE",
+			repoEnv:     "AGENT_ISSUE_BACKEND=feishu\n",
+			wantErr:     true,
+		},
+		{
+			name:        "invalid wiki URL",
+			profileBase: "https://example.feishu.cn/wiki/SECRETBASE",
+			repoEnv:     "AGENT_ISSUE_BACKEND=feishu\n",
+			wantErr:     true,
+		},
+		{
+			name:        "empty profile base",
+			profileBase: "",
+			repoEnv:     "AGENT_ISSUE_BACKEND=feishu\n",
+			wantErr:     true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			repo := t.TempDir()
+			writeProfileTestFile(t, filepath.Join(repo, "scripts/agent-gates/agent-graph.env"), tc.repoEnv)
+			writeProfileTestFile(t, filepath.Join(home, ".config/orca-factory/profiles.toml"),
+				"default = \"daily\"\n[profile.daily]\nAGENT_FEISHU_BASE = '"+tc.profileBase+"'\n")
+			got, err := LoadRepository(repo)
+			if tc.wantErr {
+				for label, gotErr := range map[string]error{"LoadRepository": err, "Load": func() error { _, e := Load(home); return e }()} {
+					if gotErr == nil {
+						t.Fatalf("%s accepted invalid AGENT_FEISHU_BASE", label)
+					}
+					msg := gotErr.Error()
+					if !strings.Contains(msg, "AGENT_FEISHU_BASE") || strings.Contains(msg, "SECRETBASE") || strings.Contains(msg, "unknown key") {
+						t.Fatalf("%s error = %q, want AGENT_FEISHU_BASE without SECRETBASE or unknown key", label, msg)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Env["AGENT_FEISHU_BASE"] != tc.wantValue {
+				t.Fatalf("Env[AGENT_FEISHU_BASE] = %q, want %q", got.Env["AGENT_FEISHU_BASE"], tc.wantValue)
+			}
+			if got.Sources["AGENT_FEISHU_BASE"] != tc.wantSource {
+				t.Fatalf("Sources[AGENT_FEISHU_BASE] = %q, want %q", got.Sources["AGENT_FEISHU_BASE"], tc.wantSource)
+			}
+		})
+	}
+}
