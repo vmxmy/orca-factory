@@ -291,7 +291,7 @@ jq -cR 'fromjson? | select(.time >= "2026-11-30T14:00" and .time < "2026-11-30T1
 
 失败与崩溃：
 
-- 第 2 步等待空闲超时：释放本次 `drained` 标记对应的 drain，恢复 `running`，回执保持 `pending`，不修改 `reruns` 或 `started_at`。把「超时时刻 + 已超时次数」写入本机 `<state root>/self-deploy/<sha>.idle-timeout`，格式为 `<RFC3339Nano 超时时刻> <已超时次数>`，时刻为 UTC，字段以一个空格分隔；重试以该 marker 计时，`selfDeployIdleRetry` 默认 15 分钟，到期前不重新 drain 或构建，serve 重启后仍有效。空闲等待成功后删除 marker。超时、`paused` 与 `passed` 都删除 `idle-wait` 标记，下一次等待重新计时。等待期间每 `selfDeployIdleReport`（默认 10 分钟）在既有 `reason` 字段回报「等待会话空闲，已等待 …（第 N 轮）」，超时写「等待会话空闲超时，已等待 …（第 N 轮）」；轮次使连续多轮的回执不会被去重。`reason` 仅供展示，不参与重试判定。等待中的进度回执写入失败只记 WARN，不中断等待。等待期间不构建、不暂停合并通道，也不转处置 Agent；原 FIFO 部署屏障仍保留。`retry-workflow` 授权的重装也遵守此规则。
+- 第 2 步等待空闲超时：释放本次 `drained` 标记对应的 drain，恢复 `running`，回执保持 `pending`，不修改 `reruns` 或 `started_at`。把「超时时刻 + 已超时次数」写入本机 `<state root>/self-deploy/<sha>.idle-timeout`，格式为 `<RFC3339Nano 超时时刻> <已超时次数>`，时刻为 UTC，字段以一个空格分隔；重试以该 marker 计时，`selfDeployIdleRetry` 默认 15 分钟，到期前不重新 drain 或构建，serve 重启后仍有效。空闲等待成功后删除 marker。超时、`paused` 与 `passed` 都删除 `idle-wait` 标记，下一次等待重新计时。等待期间每 `selfDeployIdleReport`（默认 10 分钟）在既有 `reason` 字段回报「等待会话空闲，已等待 …（第 N 轮）」，超时写「等待会话空闲超时，已等待 …（第 N 轮）」；轮次使连续多轮的回执不会被去重。`reason` 仅供展示，不参与重试判定。等待中的进度回执写入失败只记 WARN，不中断等待。等待期间不构建、不暂停合并通道，也不转处置 Agent；原 FIFO 部署屏障仍保留。`retry-workflow` 授权的重装也遵守此规则。每轮巡检结束时还会检查一次全部 `idle-wait` 标记，起点超过 1 小时的走同一超时释放路径，因此仓库被拒、快照失败或票读不到时 drain 也会结束。这条路径不写回执；票重新读到后，`deploySelf` 按 `idle-timeout` 退避。测试见 `scheduler.TestSelfDeployDrainEndsWhenTicketUnread`。
 - 排空的其他错误、第 4 到 6 步失败或超时后恢复维护模式失败：写 `paused`，resume，转处置 Agent。二进制未被替换，不重启。
 - 第 7 步失败：从备份恢复二进制，写 `rolled-back` 标记，重启。恢复后的 serve 读到标记，写 `paused` 并 resume。
 - 第 2 步中 serve 被杀：回执仍为 `pending`，新 serve 按 `idle-wait` 标记的起点继续等待，不重新计时。

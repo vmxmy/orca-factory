@@ -464,6 +464,15 @@ func (b *statusBackend) Track(ctx context.Context, repo config.Repository) error
 	return nil
 }
 
+func (b *statusBackend) ReleaseExpiredSelfDrains(ctx context.Context) error {
+	if source, ok := b.Backend.(interface {
+		ReleaseExpiredSelfDrains(context.Context) error
+	}); ok {
+		return source.ReleaseExpiredSelfDrains(ctx)
+	}
+	return nil
+}
+
 func (b *statusBackend) CheckRunners(ctx context.Context) error {
 	if source, ok := b.Backend.(interface{ CheckRunners(context.Context) error }); ok {
 		return source.CheckRunners(ctx)

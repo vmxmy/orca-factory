@@ -334,6 +334,12 @@ type optionalBackend struct {
 	statusFakeBackend
 	reviewed []scheduler.Ticket
 	updated  []config.Repository
+	released int
+}
+
+func (b *optionalBackend) ReleaseExpiredSelfDrains(context.Context) error {
+	b.released++
+	return nil
 }
 
 func (b *optionalBackend) AdvanceCrossReviews(_ context.Context, tickets []scheduler.Ticket) error {
@@ -368,6 +374,18 @@ func TestStatusBackendForwardsOptionalCapabilities(t *testing.T) {
 	updater.UpdateRepository(config.Repository{Path: "a"})
 	if len(source.updated) != 1 || source.updated[0].Path != "a" {
 		t.Fatalf("updated=%+v", source.updated)
+	}
+	releaser, ok := backend.(interface {
+		ReleaseExpiredSelfDrains(context.Context) error
+	})
+	if !ok {
+		t.Fatal("expired self deployment drains are never released under serve")
+	}
+	if err := releaser.ReleaseExpiredSelfDrains(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if source.released != 1 {
+		t.Fatalf("released=%d", source.released)
 	}
 }
 

@@ -229,10 +229,7 @@ func (r *Runtime) deploySelf(ctx context.Context, t Ticket, p *merge.Progress) e
 			if resumeErr := r.settleSelf(sha); resumeErr != nil {
 				return errors.Join(err, resumeErr, r.pauseSelf(ctx, t, p, "idle wait timed out but maintenance resume failed"))
 			}
-			if markerErr := os.MkdirAll(filepath.Dir(idleTimeout), 0700); markerErr != nil {
-				return errors.Join(err, markerErr)
-			}
-			if markerErr := os.WriteFile(idleTimeout, []byte(now.UTC().Format(time.RFC3339Nano)+" "+strconv.Itoa(round)), 0600); markerErr != nil {
+			if markerErr := writeIdleTimeout(idleTimeout, now, round); markerErr != nil {
 				return errors.Join(err, markerErr)
 			}
 			d.Reason = fmt.Sprintf("%s（第 %d 轮）", err.Error(), round)
@@ -266,6 +263,74 @@ func (r *Runtime) deploySelf(ctx context.Context, t Ticket, p *merge.Progress) e
 		return errors.Join(err, r.pauseBatchBeforeRollback(ctx, t, p, "self deployment failed before restart"), r.rollbackSelf(ctx, p, "self deployment failed before restart"))
 	}
 	return errors.Join(err, r.pauseSelf(ctx, t, p, "self deployment failed before restart"))
+}
+
+func writeIdleTimeout(path string, at time.Time, round int) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(at.UTC().Format(time.RFC3339Nano)+" "+strconv.Itoa(round)), 0600)
+}
+
+// ReleaseExpiredSelfDrains ends every idle wait older than selfDeployIdleWait
+// through the same release as deploySelf's timeout, so a drain also ends when
+// its ticket is not read this tick: a refused repository, a failed snapshot or
+// a ticket the snapshot misses. It runs after this tick's deploySelf, which
+// judges its own wait first. It writes no receipt; when the ticket is read
+// again, deploySelf backs off by the idle-timeout marker.
+func (r *Runtime) ReleaseExpiredSelfDrains(ctx context.Context) error {
+	now := time.Now()
+	if r.Now != nil {
+		now = r.Now()
+	}
+	waits, err := filepath.Glob(filepath.Join(r.StateRoot, "self-deploy", "*."+markerIdleWait))
+	if err != nil {
+		return err
+	}
+	var expired []string
+	for _, wait := range waits {
+		data, err := os.ReadFile(wait)
+		if err != nil {
+			return err
+		}
+		startText, _, _ := strings.Cut(string(data), " ")
+		started, err := time.Parse(time.RFC3339Nano, startText)
+		if err != nil {
+			return fmt.Errorf("%s: %w", wait, err)
+		}
+		if now.Sub(started) >= selfDeployIdleWait {
+			expired = append(expired, strings.TrimSuffix(filepath.Base(wait), "."+markerIdleWait))
+		}
+	}
+	if len(expired) == 0 {
+		return nil
+	}
+	unlock, err := r.deployLock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	for _, sha := range expired {
+		idleTimeout := r.selfMarker(sha, markerIdleTimeout)
+		var timeoutRaw string
+		if data, err := os.ReadFile(idleTimeout); err == nil {
+			timeoutRaw = string(data)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		round, _, err := decideSelfDeployCooldown(timeoutRaw, now, selfDeployIdleRetry)
+		if err != nil {
+			return err
+		}
+		if err = r.settleSelf(sha); err != nil {
+			return err
+		}
+		if err = writeIdleTimeout(idleTimeout, now, round); err != nil {
+			return err
+		}
+		runx.LoggerFrom(ctx).Warn("self deployment idle wait timed out without its ticket; drain released", "sha", sha, "round", round)
+	}
+	return nil
 }
 
 // drainSelf drains only from running and then owns the resume through the
