@@ -7,8 +7,10 @@ package projects
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/vmxmy/orca-factory/driver/internal/config"
 	"github.com/vmxmy/orca-factory/driver/internal/issues"
@@ -16,15 +18,27 @@ import (
 )
 
 // Checker runs a repository's own pipeline check (production: `<factory
-// root>/bin/orca-factory check <path>`). It has three outcomes (OF-53): a
-// nil error and no files means the core copy matches the factory; a nil
+// root>/bin/orca-factory check <path>`). It has four outcomes (OF-53, OF-770):
+// a nil error and no files means the core copy matches the factory; a nil
 // error with files means the copy only lags (each listed core file is a
 // released factory version or newly added), which `orca-factory update`
-// fixes; an error means the check failed (a locally modified core file, a
-// leftover placeholder, a missing project file). A nil Checker means
-// factory_root is not configured: Discover then rejects every repository
-// without evaluating any other condition.
+// fixes; a *CoreModifiedError means the check exited 1 solely because
+// installed core files were locally modified (DIFFERS/OVERRIDDEN), listing
+// those files; any other error means the check failed (e.g. a retired
+// modified file, a leftover placeholder, a missing project file). A nil
+// Checker means factory_root is not configured: Discover then rejects every
+// repository without evaluating any other condition.
 type Checker func(ctx context.Context, path string) (behind []string, err error)
+
+// CoreModifiedError reports that a repository's pipeline check exited 1
+// solely because installed core files were locally modified.
+type CoreModifiedError struct {
+	Files []string
+}
+
+func (e *CoreModifiedError) Error() string {
+	return "core 副本被本地修改: " + strings.Join(e.Files, ", ")
+}
 
 // Reason is why a repository cannot be taken over right now. Discover
 // evaluates conditions in a fixed order and stops at the first unmet one, so
@@ -36,6 +50,7 @@ const (
 	ReasonOnboardable             Reason = "可接入"
 	ReasonPipelineNotInstalled    Reason = "未装流水线"
 	ReasonCheckFailed             Reason = "check 失败"
+	ReasonCoreModified            Reason = "core 副本被本地修改"
 	ReasonProfileInvalid          Reason = "配置无效"
 	ReasonLedgerNotFeishu         Reason = "账本不是飞书"
 	ReasonNoLedgerRow             Reason = "项目表无对应行"
@@ -74,6 +89,9 @@ type LiveRemote func(ctx context.Context, path string) (string, error)
 type Rejection struct {
 	Path, Remote string
 	Reason       Reason
+	// CoreModified lists locally modified core files when Reason is
+	// ReasonCoreModified.
+	CoreModified []string `json:",omitempty"`
 	// Repository is this repository's own profile when ReadableRepositories
 	// would accept it, nil otherwise: serve still reads such a repository's
 	// ledger for driver-owned in-flight tickets (OF-98).
@@ -118,8 +136,8 @@ func Discover(ctx context.Context, repos []orca.Repo, rows []issues.LedgerProjec
 		byRemote[row.Remote] = row
 	}
 	for _, repo := range repos {
-		reject := func(reason Reason) {
-			rejection := Rejection{Path: repo.Path, Remote: repo.CanonicalKey, Reason: reason, Chat: declaredChat(repo.Path)}
+		reject := func(reason Reason, coreModified ...string) {
+			rejection := Rejection{Path: repo.Path, Remote: repo.CanonicalKey, Reason: reason, CoreModified: coreModified, Chat: declaredChat(repo.Path)}
 			if repository, ok := readable(repo.CanonicalKey, repo.Path); ok {
 				rejection.Repository = &repository
 			}
@@ -140,7 +158,12 @@ func Discover(ctx context.Context, repos []orca.Repo, rows []issues.LedgerProjec
 		}
 		behind, err := check(ctx, repo.Path)
 		if err != nil {
-			reject(ReasonCheckFailed)
+			var modified *CoreModifiedError
+			if errors.As(err, &modified) {
+				reject(ReasonCoreModified, modified.Files...)
+			} else {
+				reject(ReasonCheckFailed)
+			}
 			continue
 		}
 		repository, err := config.LoadRegisteredRepository(repo.CanonicalKey, repo.Path)
