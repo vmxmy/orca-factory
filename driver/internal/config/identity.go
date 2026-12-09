@@ -45,7 +45,16 @@ var LedgerIdentityKeys = []string{
 // LedgerEnv reads LedgerIdentityKeys, AGENT_GH_API_URL, and AGENT_PROFILE from
 // the process environment, applies the selected profile for unset keys, and
 // returns only the five ledger keys (with unset keys set to empty string).
+// It loads driver.toml first: profile validation checks fallback agents
+// against the agents that file registers, as serve does.
 func LedgerEnv() (map[string]string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := LoadMachine(home); err != nil {
+		return nil, err
+	}
 	raw := make(map[string]string, len(LedgerIdentityKeys)+2)
 	for _, key := range append(append([]string(nil), LedgerIdentityKeys...), "AGENT_GH_API_URL", "AGENT_PROFILE") {
 		if value, ok := os.LookupEnv(key); ok {

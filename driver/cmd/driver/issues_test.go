@@ -305,4 +305,15 @@ func TestIssuesCLIUsesProfileFeishuBase(t *testing.T) {
 			t.Fatalf("tables path = %q, want empty when AGENT_FEISHU_BASE is explicitly empty", got)
 		}
 	})
+	t.Run("reviewer fallback names an agent from driver.toml", func(t *testing.T) {
+		if err := os.WriteFile(filepath.Join(configDir, "driver.toml"), []byte("[agents.antigravity]\nbinary = 'agy'\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(configDir, "profiles.toml"), []byte("default = 'daily'\n\n[profile.daily]\nAGENT_FEISHU_BASE = 'https://example.feishu.cn/base/PROFILEBASE'\nAGENT_ROLE_REVIEWER_FALLBACK = 'antigravity:gemini-4-carbon-high:high'\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := runSnapshot(); got != "/open-apis/base/v3/bases/PROFILEBASE/tables" {
+			t.Fatalf("tables path = %q, want /open-apis/base/v3/bases/PROFILEBASE/tables", got)
+		}
+	})
 }
