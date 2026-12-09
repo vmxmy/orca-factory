@@ -361,3 +361,65 @@ func TestProfileSuppliesFeishuBase(t *testing.T) {
 		})
 	}
 }
+
+func TestProfileSuppliesResolverTop(t *testing.T) {
+	const profile = "default = \"daily\"\n[profile.daily]\nAGENT_ROLE_RESOLVER_TOP = 'codex:top-model:max'\n"
+	for _, tc := range []struct {
+		name       string
+		repoEnv    string
+		wantValue  string
+		wantSource string
+	}{
+		{
+			name:       "fills absent top resolver",
+			repoEnv:    "",
+			wantValue:  "codex:top-model:max",
+			wantSource: "profile:daily",
+		},
+		{
+			name:       "repository wins",
+			repoEnv:    "AGENT_ROLE_RESOLVER_TOP=claude:repo-model:high\n",
+			wantValue:  "claude:repo-model:high",
+			wantSource: "repository",
+		},
+		{
+			name:       "repository empty blocks profile",
+			repoEnv:    "AGENT_ROLE_RESOLVER_TOP=\n",
+			wantValue:  "",
+			wantSource: "repository",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			repo := t.TempDir()
+			writeProfileTestFile(t, filepath.Join(repo, "scripts/agent-gates/agent-graph.env"), tc.repoEnv)
+			writeProfileTestFile(t, filepath.Join(home, ".config/orca-factory/profiles.toml"), profile)
+			got, err := LoadRepository(repo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Env["AGENT_ROLE_RESOLVER_TOP"] != tc.wantValue {
+				t.Fatalf("Env[AGENT_ROLE_RESOLVER_TOP] = %q, want %q", got.Env["AGENT_ROLE_RESOLVER_TOP"], tc.wantValue)
+			}
+			if got.Sources["AGENT_ROLE_RESOLVER_TOP"] != tc.wantSource {
+				t.Fatalf("Sources[AGENT_ROLE_RESOLVER_TOP] = %q, want %q", got.Sources["AGENT_ROLE_RESOLVER_TOP"], tc.wantSource)
+			}
+		})
+	}
+
+	t.Run("invalid value in unselected profile", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		writeProfileTestFile(t, filepath.Join(home, ".config/orca-factory/profiles.toml"),
+			"[profile.unselected]\nAGENT_ROLE_RESOLVER_TOP = 'codex:SECRETMODEL'\n")
+		_, err := Load(home)
+		if err == nil {
+			t.Fatal("Load accepted invalid AGENT_ROLE_RESOLVER_TOP")
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "AGENT_ROLE_RESOLVER_TOP requires agent:model:effort") || strings.Contains(msg, "SECRETMODEL") {
+			t.Fatalf("Load error = %q, want AGENT_ROLE_RESOLVER_TOP requires agent:model:effort without SECRETMODEL", msg)
+		}
+	})
+}

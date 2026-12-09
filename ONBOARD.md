@@ -178,7 +178,7 @@ $FACTORY/bin/orca-factory init $REPO
 
 然后把 `$REPO/scripts/agent-gates/` 下三份项目文件的 `{{占位}}` 全部替换为第 1–3 步的结果（对照 `examples/zhiyun-ai-dashboard/` 的写法）：
 
-- `agent-graph.env`：基本 `AGENT_*` 变量 + 3 个 `AGENT_TIER_*` 变量 + `AGENT_ROLE_REVIEWER_CMD` + 两组 glob。无自动部署时 `AGENT_DEPLOY_WORKFLOW=''`、`AGENT_SMOKE_CMD=''`。两档值必须是 `agent:model:effort`（两个冒号），install.sh 会校验。另有一个可选飞书变量：A 保持 `AGENT_FEISHU_NOTIFY_CHAT=''`；B 在用户确认后把本项目新群的真实 ID 写进它，这个群接收通知，也是 @ 机器人提需求的入口。
+- `agent-graph.env`：基本 `AGENT_*` 变量 + 3 个 `AGENT_TIER_*` 变量 + `AGENT_ROLE_REVIEWER_CMD` + 两组 glob。无自动部署时 `AGENT_DEPLOY_WORKFLOW=''`、`AGENT_SMOKE_CMD=''`。两档值必须是 `agent:model:effort`（两个冒号）；方案已提供的档位可以不写，install.sh 不检查档位，合并方案后的值由 `orca-factory-driver doctor` 的 `models` 项和 `driver exec` 启动时校验。另有一个可选飞书变量：A 保持 `AGENT_FEISHU_NOTIFY_CHAT=''`；B 在用户确认后把本项目新群的真实 ID 写进它，这个群接收通知，也是 @ 机器人提需求的入口。
 - `gate.project.sh`：每步前 `echo "== <step>"`（gate.sh 用最后一个标记定位失败步骤）；读 `GATE_CHANGED`（改动路径，每行一个）决定定向测试；用不到的步骤整段删除；`set -Eeuo pipefail`，任一命令非 0 即红。脚本会从 origin/main 读取执行，所以路径都相对仓库根。脚本在 `agent-gate-heavy.flock` 内运行：不要在里面调 `gate.sh`、`gate.test.sh`、`orca-factory selftest`（它们会再调 `gate.sh`，嵌套抢同一把锁，空等 30 分钟）；这类检查写进票的 `CHECK`（gate 第 5 步，锁已释放）。
 - `COORDINATOR.project.md`：lane 判据表、外部契约（录制样本目录与契约清单，没有就删除该小节或写「无」）、合并与上线（合并策略、部署/冒烟说明）。**每条判据后注明依据**（文件、命令或「用户答复」）。
 

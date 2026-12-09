@@ -181,7 +181,7 @@ func parseProfiles(data []byte) (profileFile, error) {
 				continue
 			}
 			switch key {
-			case "AGENT_TIER_DEFAULT", "AGENT_TIER_STRONG", "AGENT_ROLE_RESOLVER", "AGENT_ROLE_INTAKE", "AGENT_CORRECTION":
+			case "AGENT_TIER_DEFAULT", "AGENT_TIER_STRONG", "AGENT_ROLE_RESOLVER", "AGENT_ROLE_RESOLVER_TOP", "AGENT_ROLE_INTAKE", "AGENT_CORRECTION":
 				if _, err := modelhealth.Parse(value); err != nil {
 					return profileFile{}, fmt.Errorf("profiles.toml: profile %s key %s requires agent:model:effort", name, key)
 				}
