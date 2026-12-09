@@ -388,3 +388,20 @@ func TestLoadRepositoryReadsOriginMain(t *testing.T) {
 		t.Fatalf("missing on origin/main fell back to worktree: %+v", gotDeleted)
 	}
 }
+
+func TestRecordedGitLogProfileCommitTime(t *testing.T) {
+	out, err := os.ReadFile("../../testdata/recorded/git-log-format-ci-agent-graph-env.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := parseProfileCommitTime(out)
+	if err != nil {
+		t.Fatalf("parse recorded git log %%cI output %q: %v", out, err)
+	}
+	if want := time.Date(2026, 12, 9, 2, 5, 17, 0, time.UTC); !got.Equal(want) {
+		t.Fatalf("commit time = %s, want %s", got, want)
+	}
+	if _, offset := got.Zone(); offset != 8*3600 {
+		t.Fatalf("zone offset = %d, want %d (+08:00)", offset, 8*3600)
+	}
+}

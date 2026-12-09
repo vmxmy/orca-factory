@@ -197,11 +197,15 @@ func ReadRepositoryProfile(path string) (map[string]string, time.Time, error) {
 	if err != nil {
 		return nil, time.Time{}, errors.New("cannot read repository profile")
 	}
-	updatedAt, err := time.Parse(time.RFC3339, strings.TrimSpace(string(logOut)))
+	updatedAt, err := parseProfileCommitTime(logOut)
 	if err != nil {
 		return nil, time.Time{}, errors.New("cannot read repository profile")
 	}
 	return env, updatedAt, nil
+}
+
+func parseProfileCommitTime(out []byte) (time.Time, error) {
+	return time.Parse(time.RFC3339, strings.TrimSpace(string(out)))
 }
 
 func readWorktreeProfile(path string) (map[string]string, time.Time, error) {
