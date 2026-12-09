@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -740,6 +741,39 @@ func TestDoctorReportsOrcaUnreachableAfterGrace(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestDoctorReportsAutomationRefusal(t *testing.T) {
+	f := newDoctorFixture(t)
+	writeDoctorFile(t, filepath.Join(f.root, "prs.json"), `[]`, 0o600)
+	t.Setenv("DOCTOR_GH_PRS", filepath.Join(f.root, "prs.json"))
+	t.Setenv("DOCTOR_GH_AUTH", "0")
+	f.logLine(t, "scheduler.log", f.now.Add(-time.Hour), `"msg":"command started","component":"scheduler","event":"start","version":"`+f.current+`"`)
+	probe := f.probe(t, []string{"go", "gh", "git", "orca", "claude"}, inFlightLedger("OF-1", "进度"))
+
+	runDoctorProbe(t, probe).want(t, 0, map[string]string{"automation_refusals": "ok"})
+
+	dir := filepath.Join(f.root, "state", "automations-refused")
+	live := filepath.Join(dir, fmt.Sprintf("%x", sha256.Sum256([]byte(f.factory)))[:16])
+	expiresAt := f.now.Add(5 * time.Minute)
+	writeDoctorFile(t, live, fmt.Sprintf(`{"Error":"automation read failed: ticket failure","ExpiresAt":%q}`, expiresAt.Format(time.RFC3339Nano)), 0o600)
+	writeDoctorFile(t, filepath.Join(dir, "0123456789abcdef"), fmt.Sprintf(`{"Error":"automation read failed: expired","ExpiresAt":%q}`, f.now.Add(-time.Second).Format(time.RFC3339Nano)), 0o600)
+
+	result := runDoctorProbe(t, probe)
+
+	result.want(t, 1, map[string]string{"automation_refusals": "fail"})
+	reason, details := result.reasons["automation_refusals"], string(result.details["automation_refusals"])
+	for _, want := range []string{f.factory, "automation read failed: ticket failure", expiresAt.Format(time.RFC3339)} {
+		if !strings.Contains(reason, want) {
+			t.Errorf("reason missing %q: %s", want, reason)
+		}
+	}
+	if !strings.Contains(details, strconv.Quote(live)) {
+		t.Errorf("details missing cache path %q: %s", live, details)
+	}
+	if strings.Contains(reason, "expired") || strings.Contains(details, "expired") {
+		t.Errorf("expired cache must not be reported: %s / %s", reason, details)
 	}
 }
 
