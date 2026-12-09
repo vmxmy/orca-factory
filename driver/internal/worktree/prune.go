@@ -61,6 +61,7 @@ type pruner struct {
 	github                                                   issues.Store
 	pulls                                                    []pull
 	remote                                                   string
+	ledger                                                   map[string]string
 }
 
 // RunPrune preserves the distributed entry while keeping destructive work behind evidence checks.
@@ -82,7 +83,12 @@ func RunPrune(ctx context.Context, args []string, out, warnings io.Writer) int {
 		_, _ = fmt.Fprintln(warnings, err)
 		return 2
 	}
-	p := pruner{ctx: ctx, out: out, warnings: warnings, repo: os.Getenv("AGENT_REPO_PATH"), prefix: os.Getenv("AGENT_RUN_WORKTREE_PREFIX"), gh: os.Getenv("AGENT_GH_REPO"), started: time.Now().Unix()}
+	ledger, err := config.LedgerEnv()
+	if err != nil {
+		_, _ = fmt.Fprintf(warnings, "prune: %v\n", err)
+		return 1
+	}
+	p := pruner{ctx: ctx, out: out, warnings: warnings, repo: os.Getenv("AGENT_REPO_PATH"), prefix: os.Getenv("AGENT_RUN_WORKTREE_PREFIX"), gh: os.Getenv("AGENT_GH_REPO"), started: time.Now().Unix(), ledger: ledger}
 	for _, key := range []string{"AGENT_REPO_PATH", "AGENT_RUN_WORKTREE_PREFIX", "AGENT_GH_REPO"} {
 		if os.Getenv(key) == "" {
 			p.warn("prune: %s required", key)
@@ -106,7 +112,6 @@ func RunPrune(ctx context.Context, args []string, out, warnings io.Writer) int {
 		}
 		*setting.value = n
 	}
-	var err error
 	p.main, err = filepath.Abs(p.repo)
 	if err == nil {
 		p.main, err = filepath.EvalSymlinks(p.main)
@@ -231,11 +236,7 @@ func (p *pruner) loadIssues() bool {
 	if err != nil {
 		return false
 	}
-	env, err := config.LedgerEnv()
-	if err != nil {
-		return false
-	}
-	client, err := issues.New(p.ctx, env, cfg.Tuning)
+	client, err := issues.New(p.ctx, p.ledger, cfg.Tuning)
 	if err != nil {
 		return false
 	}

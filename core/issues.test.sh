@@ -167,6 +167,6 @@ grep -Fxq 'issues validate --json' "$TEST_CALLS" || fail 'install without AGENT_
 
 sed -i '/^AGENT_FEISHU_PROJECT=/d' "$feishu_repo/scripts/agent-gates/agent-graph.env"
 rc=0
-( unset AGENT_FEISHU_BASE; bash "$feishu_repo/scripts/agent-gates/install.sh" --dry-run ) > "$tmp/out" 2> "$tmp/err" || rc=$?
+( unset AGENT_FEISHU_BASE AGENT_FEISHU_PROJECT; bash "$feishu_repo/scripts/agent-gates/install.sh" --dry-run ) > "$tmp/out" 2> "$tmp/err" || rc=$?
 [[ "$rc" != 0 ]] && grep -q 'AGENT_FEISHU_PROJECT' "$tmp/err" || fail 'missing AGENT_FEISHU_PROJECT must fail install with the key name'
 echo 'issues.test: Feishu install dry-run PASS'
