@@ -1,8 +1,10 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -43,8 +45,18 @@ func TierChain(value string) ([]string, error) {
 	return names, nil
 }
 
-// Cache each machine file for the process lifetime: repository discovery repeats,
-// but changes to profiles.toml require a restart, including creation or removal.
+type profileCache struct {
+	mu         sync.Mutex
+	loaded     bool
+	readFailed bool
+	raw        []byte
+	err        error
+	hasValid   bool
+	valid      profileFile
+}
+
+// Cache each machine file by path so repeated repository discovery skips
+// re-parsing unchanged bytes while picking up edits without a restart.
 var machineProfiles sync.Map
 
 // ApplyProfile fills only keys absent from env, preserving explicitly empty
@@ -83,10 +95,61 @@ func ApplyProfile(env map[string]string) (string, map[string]string, error) {
 	return selected, sources, nil
 }
 
+func profilesPath(home string) string {
+	return filepath.Join(home, ".config", "orca-factory", "profiles.toml")
+}
+
+// ProfilesError reads home's profiles.toml directly without the process cache
+// and returns any load or validation error. A missing file returns nil.
+func ProfilesError(home string) error {
+	_, err := readProfiles(profilesPath(home))
+	return err
+}
+
 func loadProfiles(home string) (profileFile, error) {
-	path := filepath.Join(home, ".config", "orca-factory", "profiles.toml")
-	load, _ := machineProfiles.LoadOrStore(path, sync.OnceValues(func() (profileFile, error) { return readProfiles(path) }))
-	return load.(func() (profileFile, error))()
+	path := profilesPath(home)
+	entry, _ := machineProfiles.LoadOrStore(path, &profileCache{})
+	return entry.(*profileCache).load(path)
+}
+
+func (c *profileCache) load(path string) (profileFile, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	data, err := os.ReadFile(path)
+	missing := errors.Is(err, os.ErrNotExist)
+	readFailed := err != nil && !missing
+	if c.loaded && c.readFailed == readFailed && (readFailed || bytes.Equal(c.raw, data)) {
+		if c.err != nil && !c.hasValid {
+			return profileFile{}, c.err
+		}
+		return c.valid, nil
+	}
+
+	var file profileFile
+	var loadErr error
+	switch {
+	case readFailed:
+		data = nil
+		loadErr = errors.New("cannot read profiles.toml")
+	case !missing:
+		file, loadErr = parseProfiles(data)
+	}
+
+	c.loaded = true
+	c.readFailed = readFailed
+	c.raw = data
+	c.err = loadErr
+	if loadErr == nil {
+		c.hasValid = true
+		c.valid = file
+		return file, nil
+	}
+	if c.hasValid {
+		log.Printf("profiles.toml: keeping previous valid content: %v", loadErr)
+		return c.valid, nil
+	}
+	return profileFile{}, loadErr
 }
 
 func readProfiles(path string) (profileFile, error) {
@@ -97,6 +160,10 @@ func readProfiles(path string) (profileFile, error) {
 	if err != nil {
 		return profileFile{}, errors.New("cannot read profiles.toml")
 	}
+	return parseProfiles(data)
+}
+
+func parseProfiles(data []byte) (profileFile, error) {
 	var file profileFile
 	meta, err := toml.Decode(string(data), &file)
 	if err != nil {

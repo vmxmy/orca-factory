@@ -2304,3 +2304,37 @@ func TestDoctorServicePathChecksRegisteredAgents(t *testing.T) {
 		t.Fatalf("absolute agent binary missing: %+v, want fail", missingAbs)
 	}
 }
+
+func TestDoctorReportsInvalidProfiles(t *testing.T) {
+	f := newDoctorFixture(t)
+	t.Setenv("HOME", f.root)
+	path := filepath.Join(f.root, ".config/orca-factory/profiles.toml")
+	writeDoctorFile(t, path, "default='daily'\n[profile.daily]\nNOT_A_PROFILE_KEY='hidden-value'\n", 0o600)
+
+	if _, err := newDoctorProbe(); err != nil {
+		t.Fatalf("newDoctorProbe with invalid profiles.toml: %v", err)
+	}
+
+	result := runDoctorProbe(t, f.probe(t, doctorServiceTools, doctorFakeLedger{}))
+	result.want(t, 1, map[string]string{"profiles": "fail"})
+	if !strings.Contains(result.reasons["profiles"], "profiles.toml: unknown key profile.daily.NOT_A_PROFILE_KEY") {
+		t.Fatalf("profiles reason = %q, want unknown key error", result.reasons["profiles"])
+	}
+	if bytes.Contains(result.out, []byte("hidden-value")) {
+		t.Fatalf("doctor output leaked profile value:\n%s", result.out)
+	}
+
+	writeDoctorFile(t, path, "default='daily'\n[profile.daily]\nAGENT_TIER_DEFAULT='codex:a:low'\n", 0o600)
+	valid := runDoctorProbe(t, f.probe(t, doctorServiceTools, doctorFakeLedger{}))
+	if valid.statuses["profiles"] != "ok" {
+		t.Fatalf("valid profiles status = %q, want ok\n%s", valid.statuses["profiles"], valid.out)
+	}
+
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	missing := runDoctorProbe(t, f.probe(t, doctorServiceTools, doctorFakeLedger{}))
+	if missing.statuses["profiles"] != "ok" {
+		t.Fatalf("missing profiles status = %q, want ok\n%s", missing.statuses["profiles"], missing.out)
+	}
+}
