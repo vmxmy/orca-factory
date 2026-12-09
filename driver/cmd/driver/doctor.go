@@ -1245,6 +1245,10 @@ func (s doctorModelSettings) modelRoles(project projects.Project) []doctorModelR
 	return roles
 }
 
+func isProfileInvalid(reason projects.Reason) bool {
+	return strings.HasPrefix(string(reason), string(projects.ReasonProfileInvalid))
+}
+
 // unloadedRepositories keeps the repositories discovery rejected because their
 // pipeline check or profile failed. With a readable ledger only those whose
 // last row is enabled are kept, as projects.Discover reads it; a nil ledger
@@ -1255,7 +1259,7 @@ func unloadedRepositories(rejected []projects.Rejection, ledger []issues.LedgerP
 		enabled[row.Remote] = row.Enabled
 	}
 	return slices.DeleteFunc(slices.Clone(rejected), func(r projects.Rejection) bool {
-		return r.Reason != projects.ReasonCheckFailed || ledger != nil && !enabled[r.Remote]
+		return r.Reason != projects.ReasonCheckFailed && !isProfileInvalid(r.Reason) || ledger != nil && !enabled[r.Remote]
 	})
 }
 
@@ -1344,7 +1348,11 @@ func (p doctorProbe) checkModels(ctx context.Context, eligible []projects.Projec
 		}
 	}
 	for _, r := range unloaded {
-		rows = append(rows, doctorModelStatus{Repository: r.Remote, Role: "profile", Status: modelhealth.Status{State: modelhealth.Unknown, Reason: "config_invalid", CheckedAt: p.now}})
+		reason := "config_invalid"
+		if isProfileInvalid(r.Reason) {
+			reason = string(r.Reason)
+		}
+		rows = append(rows, doctorModelStatus{Repository: r.Remote, Role: "profile", Status: modelhealth.Status{State: modelhealth.Unknown, Reason: reason, CheckedAt: p.now}})
 		unknown, invalid = true, true
 	}
 	// Recording after the rows keeps watch and watch --dry-run on the same verdict.

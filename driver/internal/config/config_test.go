@@ -122,6 +122,45 @@ func TestEnvIsData(t *testing.T) {
 	}
 }
 
+func TestEnvRejectsShellSubstitution(t *testing.T) {
+	for _, line := range []string{
+		`AGENT_FEISHU_BASE="${AGENT_FEISHU_BASE:-}"`,
+		`AGENT_FEISHU_BASE=${AGENT_FEISHU_BASE:-}`,
+		`AGENT_FEISHU_BASE="https://x.feishu.cn/base/$TOKEN" # comment`,
+		`AGENT_FEISHU_BASE=$(cat base)`,
+	} {
+		t.Run(line, func(t *testing.T) {
+			_, err := ParseEnv(strings.NewReader("AGENT_GH_REPO=o/r\n" + line + "\n"))
+			if err == nil {
+				t.Fatalf("ParseEnv accepted %s", line)
+			}
+			msg := err.Error()
+			if !strings.Contains(msg, "AGENT_FEISHU_BASE") {
+				t.Fatalf("error = %q, want key AGENT_FEISHU_BASE", msg)
+			}
+			for _, leaked := range []string{"TOKEN", "cat base", "${AGENT_FEISHU_BASE:-}"} {
+				if strings.Contains(msg, leaked) {
+					t.Fatalf("error = %q, must not leak %q", msg, leaked)
+				}
+			}
+		})
+	}
+
+	env, err := ParseEnv(strings.NewReader("LITERAL='${X:-}' # cost $5\nPLAIN=1 # $HOME\n"))
+	if err != nil {
+		t.Fatalf("single quotes and trailing comments rejected: %v", err)
+	}
+	if env["LITERAL"] != "${X:-}" || env["PLAIN"] != "1" {
+		t.Fatalf("parsed=%v, want LITERAL=${X:-} PLAIN=1", env)
+	}
+
+	repo := t.TempDir()
+	writeProfileTestFile(t, filepath.Join(repo, "scripts/agent-gates/agent-graph.env"), "AGENT_FEISHU_BASE=\"${AGENT_FEISHU_BASE:-}\"\n")
+	if _, err := LoadRepository(repo); err == nil || !strings.Contains(err.Error(), "AGENT_FEISHU_BASE") || strings.Contains(err.Error(), "${AGENT_FEISHU_BASE:-}") {
+		t.Fatalf("LoadRepository error = %v, want AGENT_FEISHU_BASE without value", err)
+	}
+}
+
 func TestMachineAndRepositoryConfig(t *testing.T) {
 	home := t.TempDir()
 	repo := filepath.Join(home, "repo")
