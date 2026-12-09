@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
@@ -473,5 +474,68 @@ func TestCoreRestoreOpensPRWithoutMerge(t *testing.T) {
 	}
 	if strings.Contains(string(b2), "pr close") {
 		t.Fatalf("gh log must not contain pr close:\n%s", b2)
+	}
+}
+
+// TestCoreRestoreRecordedPRListAndNumstat replays OF-771's recorded outputs:
+// the real open `gh pr list` of vmxmy/orca-factory holding a same-repo
+// recovery PR (#833) stops restore, while the same list without recovery
+// heads, or read for another owner, does not; the real `git show --numstat`
+// of a core sync commit becomes one `+<added> -<deleted>` line per file.
+func TestCoreRestoreRecordedPRListAndNumstat(t *testing.T) {
+	recorded, err := os.ReadFile(recordedPath(t, "gh-pr-list-open-core-restore.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal(recorded, &rows); err != nil {
+		t.Fatal(err)
+	}
+	withoutRestore := slices.DeleteFunc(slices.Clone(rows), func(row map[string]any) bool {
+		head, _ := row["headRefName"].(string)
+		return strings.HasPrefix(head, coreRestoreBranchPrefix)
+	})
+	if len(withoutRestore) != len(rows)-1 {
+		t.Fatalf("recorded list has %d recovery PRs, want 1", len(rows)-len(withoutRestore))
+	}
+	filtered, err := json.Marshal(withoutRestore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, remote string
+		list         []byte
+		creates      int
+	}{
+		{"same-repo recovery PR open", "github.com/vmxmy/orca-factory", recorded, 0},
+		{"only other same-repo PRs open", "github.com/vmxmy/orca-factory", filtered, 1},
+		{"recovery PR from another owner", "github.com/other/orca-factory", recorded, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCoreSyncFixture(t)
+			if err := os.WriteFile(f.prList, tc.list, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			r := projects.Rejection{Path: f.repo, Remote: tc.remote, Reason: projects.ReasonCoreModified, CoreModified: []string{"install.sh"}}
+			if err := f.syncer.restore(context.Background(), r); err != nil {
+				t.Fatal(err)
+			}
+			if n := f.prCreates(t); n != tc.creates {
+				t.Fatalf("pr create called %d times, want %d", n, tc.creates)
+			}
+		})
+	}
+
+	numstat, err := os.ReadFile(recordedPath(t, "git-show-numstat-core-sync.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"- `scripts/agent-gates/install.sh` +2 -9",
+		"- `scripts/agent-gates/issues.sh` +1 -1",
+		"- `scripts/agent-gates/issues.test.sh` +14 -6",
+	}
+	if got := formatNumstat(strings.TrimSpace(string(numstat))); !slices.Equal(got, want) {
+		t.Fatalf("formatNumstat(recorded) = %q, want %q", got, want)
 	}
 }

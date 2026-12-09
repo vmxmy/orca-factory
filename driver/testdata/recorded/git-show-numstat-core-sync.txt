@@ -1,0 +1,3 @@
+2	9	scripts/agent-gates/install.sh
+1	1	scripts/agent-gates/issues.sh
+14	6	scripts/agent-gates/issues.test.sh
