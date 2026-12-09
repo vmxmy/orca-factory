@@ -154,15 +154,14 @@ const (
 	repositoryGitTimeout     = 10 * time.Second
 )
 
-// ReadRepositoryProfile reads and parses a repository's agent-graph.env
-// without running LoadRepository's validation or profile overlay. When the
-// repository has refs/remotes/origin/main, it reads that ref and returns the
-// file's last commit time on origin/main; otherwise (a non-git directory or a
-// git repository without refs/remotes/origin/main), it reads the working tree
+// RepositoryProfileBytes reads a repository's agent-graph.env raw bytes. When
+// the repository has refs/remotes/origin/main, it reads that ref and returns
+// the file's last commit time on origin/main; otherwise (a non-git directory or
+// a git repository without refs/remotes/origin/main), it reads the working tree
 // file and returns its modification time.
-func ReadRepositoryProfile(path string) (map[string]string, time.Time, error) {
+func RepositoryProfileBytes(path string) ([]byte, time.Time, error) {
 	if _, err := os.Stat(filepath.Join(path, ".git")); errors.Is(err, os.ErrNotExist) {
-		return readWorktreeProfile(path)
+		return readWorktreeProfileBytes(path)
 	} else if err != nil {
 		return nil, time.Time{}, errors.New("cannot read repository profile")
 	}
@@ -173,7 +172,7 @@ func ReadRepositoryProfile(path string) (map[string]string, time.Time, error) {
 	}); err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() == 1 {
-			return readWorktreeProfile(path)
+			return readWorktreeProfileBytes(path)
 		}
 		return nil, time.Time{}, errors.New("cannot read repository profile")
 	}
@@ -184,10 +183,6 @@ func ReadRepositoryProfile(path string) (map[string]string, time.Time, error) {
 	})
 	if err != nil {
 		return nil, time.Time{}, errors.New("cannot read repository profile")
-	}
-	env, parseErr := ParseEnv(bytes.NewReader(out))
-	if parseErr != nil {
-		return nil, time.Time{}, fmt.Errorf("invalid repository profile: %w", parseErr)
 	}
 	logOut, err := runx.Run(context.Background(), runx.Spec{
 		Path:    "git",
@@ -201,6 +196,20 @@ func ReadRepositoryProfile(path string) (map[string]string, time.Time, error) {
 	if err != nil {
 		return nil, time.Time{}, errors.New("cannot read repository profile")
 	}
+	return out, updatedAt, nil
+}
+
+// ReadRepositoryProfile reads and parses a repository's agent-graph.env
+// without running LoadRepository's validation or profile overlay.
+func ReadRepositoryProfile(path string) (map[string]string, time.Time, error) {
+	data, updatedAt, err := RepositoryProfileBytes(path)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	env, parseErr := ParseEnv(bytes.NewReader(data))
+	if parseErr != nil {
+		return nil, time.Time{}, fmt.Errorf("invalid repository profile: %w", parseErr)
+	}
 	return env, updatedAt, nil
 }
 
@@ -208,24 +217,18 @@ func parseProfileCommitTime(out []byte) (time.Time, error) {
 	return time.Parse(time.RFC3339, strings.TrimSpace(string(out)))
 }
 
-func readWorktreeProfile(path string) (map[string]string, time.Time, error) {
+func readWorktreeProfileBytes(path string) ([]byte, time.Time, error) {
 	f, err := os.Open(filepath.Join(path, "scripts", "agent-gates", "agent-graph.env"))
 	if err != nil {
 		return nil, time.Time{}, errors.New("cannot read repository profile")
 	}
 	info, statErr := f.Stat()
-	env, parseErr := ParseEnv(f)
+	data, readErr := io.ReadAll(f)
 	closeErr := f.Close()
-	if statErr != nil {
+	if statErr != nil || readErr != nil || closeErr != nil {
 		return nil, time.Time{}, errors.New("cannot read repository profile")
 	}
-	if parseErr != nil {
-		return nil, time.Time{}, fmt.Errorf("invalid repository profile: %w", parseErr)
-	}
-	if closeErr != nil {
-		return nil, time.Time{}, errors.New("invalid repository profile")
-	}
-	return env, info.ModTime(), nil
+	return data, info.ModTime(), nil
 }
 
 // LoadRepository reads one repository's own pipeline profile

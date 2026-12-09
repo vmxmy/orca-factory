@@ -100,9 +100,23 @@ func RunTicket(ctx context.Context, identifier string, merging bool) (result Res
 // before profiles. Keys count as explicit only when the file assigns them, as in
 // LoadRepository; only keys the profile then fills replace the sourced values.
 func repositoryExecutor(ctx context.Context, repo string) (Executor, map[string]string, error) {
-	profile := filepath.Join(repo, "scripts", "agent-gates", "agent-graph.env")
-	data, err := os.ReadFile(profile)
+	data, _, err := config.RepositoryProfileBytes(repo)
 	if err != nil {
+		return Executor{}, nil, errors.New("repository profile could not be loaded")
+	}
+	tmp, err := os.CreateTemp("", "agent-graph-*.env")
+	if err != nil {
+		return Executor{}, nil, errors.New("repository profile could not be loaded")
+	}
+	profile := tmp.Name()
+	defer func() {
+		if removeErr := os.Remove(profile); removeErr != nil {
+			runx.LoggerFrom(ctx).Warn("repository profile copy not removed", "path", profile, "err", removeErr)
+		}
+	}()
+	_, writeErr := tmp.Write(data)
+	closeErr := tmp.Close()
+	if writeErr != nil || closeErr != nil {
 		return Executor{}, nil, errors.New("repository profile could not be loaded")
 	}
 	// Only selected, noncredential fields leave this subprocess.

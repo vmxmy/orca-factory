@@ -69,3 +69,32 @@ func TestExecCompatibility(t *testing.T) {
 		})
 	}
 }
+
+func TestExecutorLogRepositoryReadsOriginMain(t *testing.T) {
+	root := t.TempDir()
+	origin := filepath.Join(root, "origin.git")
+	repo := filepath.Join(root, "repo")
+	other := filepath.Join(root, "other")
+	gitIn(t, root, "init", "--quiet", "--bare", "-b", "main", origin)
+	gitIn(t, root, "clone", "--quiet", origin, repo)
+
+	envRel := filepath.Join("scripts", "agent-gates", "agent-graph.env")
+	writeLines(t, filepath.Join(repo, envRel), "AGENT_GH_REPO=owner/old")
+	gitIn(t, repo, "add", envRel)
+	gitIn(t, repo, "commit", "--quiet", "-m", "old")
+	gitIn(t, repo, "push", "--quiet", "origin", "HEAD:main")
+
+	gitIn(t, root, "clone", "--quiet", origin, other)
+	writeLines(t, filepath.Join(other, envRel), "AGENT_GH_REPO=owner/merged")
+	gitIn(t, other, "add", envRel)
+	gitIn(t, other, "commit", "--quiet", "-m", "merged")
+	gitIn(t, other, "push", "--quiet", "origin", "HEAD:main")
+
+	gitIn(t, repo, "fetch", "--quiet", "origin", "main")
+	writeLines(t, filepath.Join(repo, envRel), "AGENT_GH_REPO=owner/edited")
+
+	t.Chdir(repo)
+	if got := executorLogRepository(); got != "merged" {
+		t.Fatalf("executorLogRepository() = %q, want %q", got, "merged")
+	}
+}
