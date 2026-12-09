@@ -24,28 +24,66 @@ func init() { Register("projects", runProjects) }
 const checkExitBehind = 3
 
 // factoryChecker is the production projects.Checker (OF-42): it runs this
-// machine's own orca-factory binary against a candidate repository and reads
-// its `check: BEHIND   <file>` lines when it exits checkExitBehind.
+// machine's own orca-factory binary against a candidate repository, reading
+// `check: BEHIND   <file>` lines on exit checkExitBehind and core-only local
+// modifications on exit 1.
 func factoryChecker(factoryRoot string) projects.Checker {
 	return func(ctx context.Context, path string) ([]string, error) {
 		out, err := runx.Run(ctx, runx.Spec{Path: filepath.Join(factoryRoot, "bin", "orca-factory"), Args: []string{"check", "--ref", "origin/main", path}, Timeout: 2 * time.Minute})
 		if err == nil {
 			return nil, nil
 		}
-		if exitCode(err) != checkExitBehind {
+		switch exitCode(err) {
+		case 1:
+			if files := parseCoreModified(string(out)); len(files) > 0 {
+				return nil, &projects.CoreModifiedError{Files: files}
+			}
+			return nil, err
+		case checkExitBehind:
+			var behind []string
+			for _, line := range strings.Split(string(out), "\n") {
+				if file, ok := strings.CutPrefix(line, "check: BEHIND"); ok {
+					behind = append(behind, strings.TrimSpace(file))
+				}
+			}
+			if len(behind) == 0 {
+				return nil, errors.New("orca-factory check reported core behind without files")
+			}
+			return behind, nil
+		default:
 			return nil, err
 		}
-		var behind []string
-		for _, line := range strings.Split(string(out), "\n") {
-			if file, ok := strings.CutPrefix(line, "check: BEHIND"); ok {
-				behind = append(behind, strings.TrimSpace(file))
-			}
-		}
-		if len(behind) == 0 {
-			return nil, errors.New("orca-factory check reported core behind without files")
-		}
-		return behind, nil
 	}
+}
+
+func parseCoreModified(out string) []string {
+	var files []string
+	for _, line := range strings.Split(out, "\n") {
+		rest, ok := strings.CutPrefix(strings.TrimSuffix(line, "\r"), "check: ")
+		if !ok {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(rest, "ok "), strings.HasPrefix(rest, "BEHIND "):
+			continue
+		case strings.HasPrefix(rest, "DIFFERS  "):
+			file := strings.TrimSpace(strings.TrimPrefix(rest, "DIFFERS  "))
+			if file == "" || strings.ContainsAny(file, " \t") {
+				return nil
+			}
+			files = append(files, file)
+		case strings.HasPrefix(rest, "OVERRIDDEN "):
+			tail := strings.TrimSpace(strings.TrimPrefix(rest, "OVERRIDDEN "))
+			file, after, ok := strings.Cut(tail, " (")
+			if !ok || file == "" || strings.ContainsAny(file, " \t") || !strings.HasSuffix(after, ")") {
+				return nil
+			}
+			files = append(files, file)
+		default:
+			return nil
+		}
+	}
+	return files
 }
 
 // gitLiveRemote is the production projects.LiveRemote (OF-56): it runs

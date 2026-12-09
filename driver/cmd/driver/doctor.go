@@ -1259,7 +1259,7 @@ func unloadedRepositories(rejected []projects.Rejection, ledger []issues.LedgerP
 		enabled[row.Remote] = row.Enabled
 	}
 	return slices.DeleteFunc(slices.Clone(rejected), func(r projects.Rejection) bool {
-		return r.Reason != projects.ReasonCheckFailed && !isProfileInvalid(r.Reason) || ledger != nil && !enabled[r.Remote]
+		return r.Reason != projects.ReasonCheckFailed && r.Reason != projects.ReasonCoreModified && !isProfileInvalid(r.Reason) || ledger != nil && !enabled[r.Remote]
 	})
 }
 
@@ -1349,7 +1349,10 @@ func (p doctorProbe) checkModels(ctx context.Context, eligible []projects.Projec
 	}
 	for _, r := range unloaded {
 		reason := "config_invalid"
-		if isProfileInvalid(r.Reason) {
+		switch {
+		case r.Reason == projects.ReasonCoreModified:
+			reason = "core_modified: " + strings.Join(r.CoreModified, ", ")
+		case isProfileInvalid(r.Reason):
 			reason = string(r.Reason)
 		}
 		rows = append(rows, doctorModelStatus{Repository: r.Remote, Role: "profile", Status: modelhealth.Status{State: modelhealth.Unknown, Reason: reason, CheckedAt: p.now}})
