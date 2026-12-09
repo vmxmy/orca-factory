@@ -103,6 +103,9 @@ cp "$factory/core/COORDINATOR.md" "$tmp/repo/scripts/agent-gates/"
 touch "$tmp/repo/scripts/agent-gates/COORDINATOR.project.md"
 bash "$tmp/repo/scripts/agent-gates/install.sh" --dry-run > "$tmp/out" 2> "$tmp/err" || { cat "$tmp/err"; fail 'GitHub installation check failed'; }
 ! grep -q '^automations ' "$TEST_CALLS" || fail 'install touched Orca automations'
+sed -i '/^AGENT_TIER_/d' "$tmp/repo/scripts/agent-gates/agent-graph.env"
+( unset AGENT_TIER_DEFAULT AGENT_TIER_STRONG; bash "$tmp/repo/scripts/agent-gates/install.sh" --dry-run ) > "$tmp/out" 2> "$tmp/err" \
+  || { cat "$tmp/err"; fail 'install without worker tiers must leave them to the driver profile overlay'; }
 bash "$entry" prune-run-worktrees > "$tmp/out" 2> "$tmp/err" || { cat "$tmp/err"; fail 'GitHub prune failed'; }
 AGENT_ISSUE_BACKEND=github "$factory/bin/orca-factory" doctor --json > "$tmp/out" || fail 'GitHub doctor must accept the github backend'
 echo 'issues.test: GitHub install/prune/doctor PASS'
