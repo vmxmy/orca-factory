@@ -37,8 +37,8 @@ const (
 	VerdictRunning Verdict = "running"
 	VerdictGreen   Verdict = "green"
 	VerdictRed     Verdict = "red"
-	// VerdictStale is a green gate on a main that has since moved. It is
-	// returned once so the lane counts exactly one catch-up round for it.
+	// VerdictStale is a non-red gate or recorded failure on a main that has
+	// since moved. Returned once so the lane counts one catch-up round.
 	VerdictStale Verdict = "stale"
 )
 
@@ -102,8 +102,14 @@ func (v *Validations) Validate(ctx context.Context, c Candidate, git Git, gate G
 		return "", "", ErrValidationsClosed
 	}
 	if failure := v.failures[repo]; failure != nil {
-		if !failure.candidate.sameQueue(c) || failure.candidate.Main != c.Main {
+		if !failure.candidate.sameQueue(c) {
 			delete(v.failures, repo)
+		} else if failure.candidate.Main != c.Main {
+			if v.runs[repo] == nil {
+				delete(v.failures, repo)
+				v.mu.Unlock()
+				return VerdictStale, "", nil
+			}
 		} else if failure.count >= MaxGateInfrastructureFailures {
 			v.mu.Unlock()
 			return "", c.Main, failure
@@ -171,10 +177,10 @@ func (run *validation) verdict(c Candidate) (Verdict, string, error) {
 	case errors.Is(run.err, ErrGateRed):
 		run.cleanup = false
 		return VerdictRed, run.candidate.Main, cleanup
-	case run.err != nil:
-		return "", "", errors.Join(run.err, cleanup)
 	case run.candidate.Main != c.Main:
 		return VerdictStale, "", cleanup
+	case run.err != nil:
+		return "", "", errors.Join(run.err, cleanup)
 	}
 	run.cleanup = false
 	return VerdictGreen, "", cleanup
