@@ -145,6 +145,7 @@ func (s *Scheduler) refreshProjects(ctx context.Context) error {
 		repositories = append(repositories, repository)
 	}
 	s.syncCore(ctx, result.Eligible, eligible)
+	s.restoreCore(ctx, result.Rejected)
 	for _, r := range result.Rejected {
 		if r.Repository == nil {
 			continue
@@ -326,6 +327,22 @@ func (s *Scheduler) syncCore(ctx context.Context, found []projects.Project, elig
 	for _, p := range lagging {
 		if err := s.SyncCore(ctx, p); err != nil {
 			s.logger().Warn("core sync failed", "path", p.Path, "err", err)
+		}
+	}
+}
+
+// restoreCore hands each repository rejected for local core modifications to
+// RestoreCore without changing eligibility or aborting discovery.
+func (s *Scheduler) restoreCore(ctx context.Context, rejected []projects.Rejection) {
+	if s.RestoreCore == nil {
+		return
+	}
+	for _, r := range rejected {
+		if r.Reason != projects.ReasonCoreModified {
+			continue
+		}
+		if err := s.RestoreCore(ctx, r); err != nil {
+			s.logger().Warn("core restore failed", "path", r.Path, "err", err)
 		}
 	}
 }

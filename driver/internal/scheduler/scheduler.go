@@ -108,7 +108,11 @@ type Scheduler struct {
 	// SyncCore, when set, opens the core sync PR for a taken-over project
 	// whose core copy lags the factory (OF-53); it is idempotent per factory
 	// version, so RefreshProjects calls it on every discovery.
-	SyncCore     func(context.Context, projects.Project) error
+	SyncCore func(context.Context, projects.Project) error
+	// RestoreCore, when set, opens a recovery PR for a repository rejected
+	// because its core copy was locally modified (OF-771); it never merges or
+	// closes the PR.
+	RestoreCore  func(context.Context, projects.Rejection) error
 	retired      map[string]bool
 	nextDiscover time.Time
 	rejections   string

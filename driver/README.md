@@ -340,7 +340,14 @@ jq -cR 'fromjson? | select(.time >= "2026-11-30T14:00" and .time < "2026-11-30T1
 
       第 1 条核对过后，检查、合并与回读都按 PR 编号进行。任一条件不满足就不合并，写 WARN `core sync failed` 说明原因，下一次发现重试；同一项目、同一 PR、同一原因只写一次 WARN，原因变化或合并成功后重新计。PR 已是 `MERGED` 时直接返回，不报错。
    6. 删除本地 worktree。失败只写 WARN `core sync failed`，下一次发现重试。
-9. serve 每次发现后，把每个已接管项目自己的检出快进到 origin/main（OF-121）：只在检出位于 `main` 且无已跟踪改动时 `git merge --ff-only`，否则写 WARN `checkout not fast-forwarded` 并保持原样。处置 Agent 的角色文件读这个检出，过期检出会让已合并的角色改动不生效。
+9. serve 对因「core 副本被本地修改」被拒绝的仓库自动开恢复 PR（OF-771），每次发现调用一次，仓库保持拒绝接管状态直到人合并该 PR（之后 check 一致或只是落后，按现有规则接管与同步）。driver 从不自动合并、从不关闭恢复 PR，也不执行 `gh pr view`、`gh pr checks`、`gh pr merge`、`gh pr close`。执行顺序：
+   1. 取 factory 检出的短 SHA，分支名为 `chore/orca-factory-core-restore-<短SHA>`。
+   2. `gh pr list --state open` 中已有本仓库（非 fork，head 仓库即目标仓库）任意 factory 版本的 `chore/orca-factory-core-restore-` 未合并 PR，则直接返回，不关闭旧 PR。
+   3. `gh pr list --head <分支> --state all` 中已有本仓库该分支的 PR（任何状态，含人工关闭），则直接返回。
+   4. `git ls-remote --heads origin <分支>` 为空时，在 `~/.cache/orca-factory/core-restore/<远端键>/` 以 `origin/main` 建分离头 worktree，运行 `<factory_root>/bin/orca-factory update`，只 `git add -- scripts/agent-gates`，无改动（`origin/main` 已一致）则返回；有改动则提交 `chore: 恢复 orca-factory core 到 <短SHA>` 并推送到该分支，随后删除本地 worktree。远端分支已存在时跳过本步（OF-159：推送成功但当初建 PR 失败）。
+   5. `git fetch --quiet origin refs/heads/<分支>`，再 `git show --numstat --format= FETCH_HEAD` 统计每个改动文件的新增与删除行数。
+   6. `gh pr create --head <分支> --base main` 开恢复 PR，标题为 `chore: 恢复 orca-factory core 到 <短SHA>`。正文列出被本地修改的 core 文件名、每文件一行 ``- `<路径>` +<新增> -<删除>``（不含 diff 内容）、原句「driver 不会自动合并本 PR」及处理办法（改动是有意的则关闭本 PR 并把项目差异移到 `gate.project.sh`、`agent-graph.env` 或 `local-*.md` 覆盖层；合并后下一次发现重新接管）。失败写 WARN `core restore failed`，同一仓库同一原因只报一次，不改变接管判定、不中断本次发现。
+10. serve 每次发现后，把每个已接管项目自己的检出快进到 origin/main（OF-121）：只在检出位于 `main` 且无已跟踪改动时 `git merge --ff-only`，否则写 WARN `checkout not fast-forwarded` 并保持原样。处置 Agent 的角色文件读这个检出，过期检出会让已合并的角色改动不生效。
 
 人工核对用 `orca-factory-driver projects --json`：它运行同一发现函数，结果即调度器下一次发现得到的接管集合。`serve --dry-run` 先打印 `project eligible` / `project rejected` 行，再推演一轮。`resolve` 读取当前目录仓库的 `agent-graph.env`；`selftest --live` 运行一次发现。`resume-deployment` 不运行发现（OF-44）：它不联立飞书项目表、不跑流水线 check，而是直接枚举本机 Orca 仓库清单中每个 `agent-graph.env` 可读且声明飞书账本（`AGENT_ISSUE_BACKEND=feishu` 且 `AGENT_FEISHU_BASE` 非空）的仓库。项目移出可接管集合后（未启用、项目表无对应行、check 变红等任意原因），只要其 `agent-graph.env` 还在且声明飞书账本，`resume-deployment` 仍能找到并处置其部署屏障，不必先恢复项目表启用状态。
 

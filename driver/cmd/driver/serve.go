@@ -75,7 +75,9 @@ func serveLogged(args []string, logger *slog.Logger) (int, error) {
 			if err != nil {
 				return nil, nil, err
 			}
-			s.SyncCore = (&coreSyncer{factoryRoot: cfg.FactoryRoot, cacheDir: cacheDir}).sync
+			syncer := &coreSyncer{factoryRoot: cfg.FactoryRoot, cacheDir: cacheDir}
+			s.SyncCore = syncer.sync
+			s.RestoreCore = syncer.restore
 		}
 		if err := s.AwaitProjects(ctx, sleepContext); err != nil {
 			return nil, nil, fmt.Errorf("initial project discovery failed: %w", err)

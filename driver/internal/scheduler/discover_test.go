@@ -421,6 +421,49 @@ func TestRefreshProjectsCoreBehindTakenOverAndSynced(t *testing.T) {
 	}
 }
 
+// TestRefreshProjectsCoreModifiedRestored is OF-771: a repository rejected for
+// local core edits stays out of Repositories, does not invoke SyncCore, and is
+// handed to RestoreCore on every discovery; other rejections are ignored.
+func TestRefreshProjectsCoreModifiedRestored(t *testing.T) {
+	now := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	result := eligible("/a")
+	result.Rejected = []projects.Rejection{
+		{Path: "/m", Remote: "github.com/example/m", Reason: projects.ReasonCoreModified, CoreModified: []string{"gate.sh"}},
+		{Path: "/c", Remote: "github.com/example/c", Reason: projects.ReasonCheckFailed},
+	}
+	f := &discoveryBackend{fakeBackend: fakeBackend{absent: true, inactive: true}}
+	var logs bytes.Buffer
+	s := discoveryScheduler(f, &logs, &now, func(context.Context) (projects.Result, error) { return result, nil })
+	var synced, restored []string
+	s.SyncCore = func(_ context.Context, p projects.Project) error {
+		synced = append(synced, p.Path+":"+strings.Join(p.CoreBehind, ","))
+		return nil
+	}
+	s.RestoreCore = func(_ context.Context, r projects.Rejection) error {
+		restored = append(restored, r.Path+":"+strings.Join(r.CoreModified, ","))
+		return nil
+	}
+	for range 2 {
+		if err := s.RefreshProjects(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(time.Minute)
+	}
+	var paths []string
+	for _, r := range s.Repositories {
+		paths = append(paths, r.Path)
+	}
+	if !reflect.DeepEqual(paths, []string{"/a"}) || len(s.retired) != 0 {
+		t.Fatalf("repositories=%v retired=%v, want only /a", paths, s.retired)
+	}
+	if len(synced) != 0 {
+		t.Fatalf("synced=%v, want none", synced)
+	}
+	if !reflect.DeepEqual(restored, []string{"/m:gate.sh", "/m:gate.sh"}) {
+		t.Fatalf("restored=%v, want [/m:gate.sh /m:gate.sh]", restored)
+	}
+}
+
 // TestStartupRetiresUntakeableProjectWithInFlightTickets is OF-98: a
 // repository that is already not takeable when serve starts, but whose ledger
 // still holds driver-owned in-flight tickets, is tracked as retired so those
