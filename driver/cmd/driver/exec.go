@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/vmxmy/orca-factory/driver/internal/config"
 	"github.com/vmxmy/orca-factory/driver/internal/executor"
 	"github.com/vmxmy/orca-factory/driver/internal/runx"
 )
@@ -57,14 +58,11 @@ func executorLogRepository() string {
 		return "unknown"
 	}
 	repo := strings.TrimSpace(string(b))
-	b, err = runx.Run(ctx, runx.Spec{Path: "/bin/bash", Args: []string{"-c", `source "$1" >/dev/null || exit; printf '%s' "$AGENT_GH_REPO"`, "driver-log-profile", filepath.Join(repo, "scripts", "agent-gates", "agent-graph.env")}, Dir: repo, Timeout: 10 * time.Second})
-	if err == nil {
-		_, name, ok := strings.Cut(string(b), "/")
-		if ok && logComponent.MatchString(name) {
-			return name
-		}
+	env, _, err := config.ReadRepositoryProfile(repo)
+	if err != nil {
+		env = nil
 	}
-	if name := filepath.Base(repo); logComponent.MatchString(name) {
+	if name := logDirKey(repo, env); logComponent.MatchString(name) {
 		return name
 	}
 	return "unknown"

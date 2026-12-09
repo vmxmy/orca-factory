@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -342,5 +343,88 @@ func TestExecUsesProfileFeishuBase(t *testing.T) {
 				t.Fatalf("Config.Env[AGENT_FEISHU_BASE] = %q, want %q", exec.Config.Env["AGENT_FEISHU_BASE"], tc.want)
 			}
 		})
+	}
+}
+
+func TestExecReadsOriginMainProfile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	git := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	write := func(path, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write(filepath.Join(home, ".config/orca-factory/profiles.toml"),
+		"default='daily'\n[profile.daily]\nAGENT_TIER_STRONG='claude:profile:high'\n")
+
+	root := t.TempDir()
+	origin := filepath.Join(root, "origin.git")
+	repo := filepath.Join(root, "repo")
+	other := filepath.Join(root, "other")
+	git(root, "init", "--quiet", "--bare", "-b", "main", origin)
+	git(root, "clone", "--quiet", origin, repo)
+
+	const common = "AGENT_GH_REPO=owner/repo\nAGENT_ROLE_REVIEWER_CMD='review command'\n"
+	envRel := filepath.Join("scripts", "agent-gates", "agent-graph.env")
+	write(filepath.Join(repo, envRel), common+"AGENT_TIER_DEFAULT=codex:old:low\n")
+	git(repo, "add", envRel)
+	git(repo, "commit", "--quiet", "-m", "old")
+	git(repo, "push", "--quiet", "origin", "HEAD:main")
+
+	git(root, "clone", "--quiet", origin, other)
+	write(filepath.Join(other, envRel), common+"AGENT_TIER_DEFAULT=codex:merged:low\nAGENT_TIER_STRONG=claude:merged:high\n")
+	git(other, "add", envRel)
+	git(other, "commit", "--quiet", "-m", "merged")
+	git(other, "push", "--quiet", "origin", "HEAD:main")
+
+	git(repo, "fetch", "--quiet", "origin", "main")
+	write(filepath.Join(repo, envRel), common+"AGENT_TIER_DEFAULT=codex:dirty:low\n")
+
+	tmpDir := t.TempDir()
+	t.Setenv("TMPDIR", tmpDir)
+	gotExec, _, err := repositoryExecutor(context.Background(), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repository, err := config.LoadRepository(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotTiers := []string{gotExec.Config.TierSettings["default"], gotExec.Config.TierSettings["strong"]}
+	wantTiers := []string{"codex:merged:low", "claude:merged:high"}
+	if !reflect.DeepEqual(gotTiers, wantTiers) {
+		t.Fatalf("exec tiers = %q, want %q", gotTiers, wantTiers)
+	}
+	loadedTiers := []string{repository.Env["AGENT_TIER_DEFAULT"], repository.Env["AGENT_TIER_STRONG"]}
+	if !reflect.DeepEqual(gotTiers, loadedTiers) {
+		t.Fatalf("exec tiers = %q, LoadRepository tiers = %q", gotTiers, loadedTiers)
+	}
+	entries, err := os.ReadDir(tmpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("TMPDIR not empty after repositoryExecutor: %d leftover entries", len(entries))
+	}
+
+	git(other, "rm", "--quiet", envRel)
+	git(other, "commit", "--quiet", "-m", "remove profile")
+	git(other, "push", "--quiet", "origin", "HEAD:main")
+	git(repo, "fetch", "--quiet", "origin", "main")
+
+	if _, _, err := repositoryExecutor(context.Background(), repo); err == nil {
+		t.Fatal("missing profile on origin/main fell back to worktree")
 	}
 }
