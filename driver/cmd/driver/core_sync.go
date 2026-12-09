@@ -62,44 +62,42 @@ func (c *coreSyncer) sync(ctx context.Context, p projects.Project) error {
 		}
 		return c.reportOnce(p.Path, err)
 	}
-	pushed, err := c.pushCoreUpdate(ctx, p.Path, p.Remote, "core-sync", branch, "chore: 同步 orca-factory core 到 "+version)
-	if err != nil || !pushed {
-		return err
-	}
-	return createSyncPR(ctx, p, branch, version)
+	return c.pushCoreUpdate(ctx, p.Path, p.Remote, "core-sync", branch, "chore: 同步 orca-factory core 到 "+version, func() error { return createSyncPR(ctx, p, branch, version) })
 }
 
-func (c *coreSyncer) pushCoreUpdate(ctx context.Context, repo, remote, worktreeSubdir, branch, commitMsg string) (pushed bool, err error) {
+// pushCoreUpdate runs afterPush while the worktree still exists, so the
+// deferred cleanup joins its error after the PR error, as sync always did.
+func (c *coreSyncer) pushCoreUpdate(ctx context.Context, repo, remote, worktreeSubdir, branch, commitMsg string, afterPush func() error) (err error) {
 	worktree := filepath.Join(c.cacheDir, "orca-factory", worktreeSubdir, onboardKey(remote))
 	if err := removeSyncWorktree(ctx, repo, worktree); err != nil {
-		return false, err
+		return err
 	}
 	defer func() { err = errors.Join(err, removeSyncWorktree(context.WithoutCancel(ctx), repo, worktree)) }()
 	if err := os.MkdirAll(filepath.Dir(worktree), 0o700); err != nil {
-		return false, err
+		return err
 	}
 	if _, err := runGit(ctx, repo, 2*time.Minute, "fetch", "--quiet", "origin", "main"); err != nil {
-		return false, fmt.Errorf("fetch origin main 失败: %w", err)
+		return fmt.Errorf("fetch origin main 失败: %w", err)
 	}
 	if _, err := runGit(ctx, repo, 2*time.Minute, "worktree", "add", "--quiet", "--detach", worktree, "origin/main"); err != nil {
-		return false, fmt.Errorf("创建同步 worktree 失败: %w", err)
+		return fmt.Errorf("创建同步 worktree 失败: %w", err)
 	}
 	if _, err := runx.Run(ctx, runx.Spec{Path: filepath.Join(c.factoryRoot, "bin", "orca-factory"), Args: []string{"update", worktree}, Timeout: 2 * time.Minute}); err != nil {
-		return false, fmt.Errorf("orca-factory update 失败: %w", err)
+		return fmt.Errorf("orca-factory update 失败: %w", err)
 	}
 	if _, err := runGit(ctx, worktree, time.Minute, "add", "--", "scripts/agent-gates"); err != nil {
-		return false, err
+		return err
 	}
 	if _, err := runGit(ctx, worktree, time.Minute, "diff", "--cached", "--quiet"); err == nil {
-		return false, nil
+		return nil
 	}
 	if _, err := runGit(ctx, worktree, time.Minute, "commit", "--quiet", "-m", commitMsg); err != nil {
-		return false, fmt.Errorf("提交同步改动失败: %w", err)
+		return fmt.Errorf("提交同步改动失败: %w", err)
 	}
 	if _, err := runGit(ctx, worktree, 2*time.Minute, "push", "--quiet", "origin", "HEAD:refs/heads/"+branch); err != nil {
-		return false, fmt.Errorf("推送 %s 失败: %w", branch, err)
+		return fmt.Errorf("推送 %s 失败: %w", branch, err)
 	}
-	return true, nil
+	return afterPush()
 }
 
 // restore opens a recovery PR for a repository rejected because its installed
@@ -119,7 +117,7 @@ func (c *coreSyncer) restoreOnce(ctx context.Context, r projects.Rejection) erro
 	if err != nil {
 		return err
 	}
-	openPRs, err := listPRs(ctx, r.Path, "--state", "open")
+	openPRs, err := listOpenPRs(ctx, r.Path)
 	if err != nil {
 		return err
 	}
@@ -128,45 +126,28 @@ func (c *coreSyncer) restoreOnce(ctx context.Context, r projects.Rejection) erro
 	}) {
 		return nil
 	}
-	branchPRs, err := listPRs(ctx, r.Path, "--head", branch, "--state", "all")
-	if err != nil {
+	exists, err := hasBranchPR(ctx, r.Path, target, branch)
+	if err != nil || exists {
 		return err
-	}
-	if slices.ContainsFunc(branchPRs, func(pr syncPR) bool { return pr.fromRepo(target) && pr.HeadRefName == branch }) {
-		return nil
 	}
 	heads, err := runGit(ctx, r.Path, 30*time.Second, "ls-remote", "--heads", "origin", branch)
 	if err != nil {
 		return fmt.Errorf("ls-remote origin 失败: %w", err)
 	}
-	if heads == "" {
-		pushed, err := c.pushCoreUpdate(ctx, r.Path, r.Remote, "core-restore", branch, "chore: 恢复 orca-factory core 到 "+version)
-		if err != nil || !pushed {
-			return err
+	openPR := func() error {
+		if _, err := runGit(ctx, r.Path, 2*time.Minute, "fetch", "--quiet", "origin", "refs/heads/"+branch); err != nil {
+			return fmt.Errorf("fetch %s 失败: %w", branch, err)
 		}
+		numstat, err := runGit(ctx, r.Path, 30*time.Second, "show", "--numstat", "--format=", "FETCH_HEAD")
+		if err != nil {
+			return fmt.Errorf("读取 %s 改动统计失败: %w", branch, err)
+		}
+		return createRestorePR(ctx, r, branch, version, formatNumstat(numstat))
 	}
-	if _, err := runGit(ctx, r.Path, 2*time.Minute, "fetch", "--quiet", "origin", "refs/heads/"+branch); err != nil {
-		return fmt.Errorf("fetch %s 失败: %w", branch, err)
+	if heads == "" {
+		return c.pushCoreUpdate(ctx, r.Path, r.Remote, "core-restore", branch, "chore: 恢复 orca-factory core 到 "+version, openPR)
 	}
-	numstat, err := runGit(ctx, r.Path, 30*time.Second, "show", "--numstat", "--format=", "FETCH_HEAD")
-	if err != nil {
-		return fmt.Errorf("读取 %s 改动统计失败: %w", branch, err)
-	}
-	return createRestorePR(ctx, r, branch, version, formatNumstat(numstat))
-}
-
-func listPRs(ctx context.Context, repo string, args ...string) ([]syncPR, error) {
-	full := append([]string{"pr", "list"}, args...)
-	full = append(full, "--json", syncPRFields, "--limit", "100")
-	out, err := runx.Run(ctx, runx.Spec{Path: "gh", Args: full, Dir: repo, Timeout: 30 * time.Second})
-	if err != nil {
-		return nil, fmt.Errorf("gh pr list 失败: %w", err)
-	}
-	var prs []syncPR
-	if err := json.Unmarshal(out, &prs); err != nil {
-		return nil, fmt.Errorf("gh pr list 输出不可解析: %w", err)
-	}
-	return prs, nil
+	return openPR()
 }
 
 func formatNumstat(raw string) []string {
@@ -199,20 +180,28 @@ func createRestorePR(ctx context.Context, r projects.Rejection, branch, version 
 // from target exists yet (OF-159): the push succeeded but `gh pr create`
 // failed, and the branch alone would otherwise skip every later sync.
 func ensureSyncPR(ctx context.Context, p projects.Project, target githubRepo, branch, version string) error {
-	out, err := runx.Run(ctx, runx.Spec{Path: "gh", Args: []string{"pr", "list", "--head", branch, "--state", "all", "--json", syncPRFields, "--limit", "100"}, Dir: p.Path, Timeout: 30 * time.Second})
+	exists, err := hasBranchPR(ctx, p.Path, target, branch)
 	if err != nil {
-		return fmt.Errorf("gh pr list --head %s 失败: %w", branch, err)
+		return err
 	}
-	var prs []syncPR
-	if err := json.Unmarshal(out, &prs); err != nil {
-		return fmt.Errorf("gh pr list --head %s 输出不可解析: %w", branch, err)
-	}
-	if !slices.ContainsFunc(prs, func(pr syncPR) bool { return pr.fromRepo(target) && pr.HeadRefName == branch }) {
+	if !exists {
 		if err := createSyncPR(ctx, p, branch, version); err != nil {
 			return err
 		}
 	}
 	return autoMergeSyncPR(ctx, p.Path, target, branch)
+}
+
+func hasBranchPR(ctx context.Context, repo string, target githubRepo, branch string) (bool, error) {
+	out, err := runx.Run(ctx, runx.Spec{Path: "gh", Args: []string{"pr", "list", "--head", branch, "--state", "all", "--json", syncPRFields, "--limit", "100"}, Dir: repo, Timeout: 30 * time.Second})
+	if err != nil {
+		return false, fmt.Errorf("gh pr list --head %s 失败: %w", branch, err)
+	}
+	var prs []syncPR
+	if err := json.Unmarshal(out, &prs); err != nil {
+		return false, fmt.Errorf("gh pr list --head %s 输出不可解析: %w", branch, err)
+	}
+	return slices.ContainsFunc(prs, func(pr syncPR) bool { return pr.fromRepo(target) && pr.HeadRefName == branch }), nil
 }
 
 func createSyncPR(ctx context.Context, p projects.Project, branch, version string) error {
@@ -292,13 +281,9 @@ func syncPending(ctx context.Context, repo string, target githubRepo, branch str
 	if heads != "" {
 		return true, nil
 	}
-	out, err := runx.Run(ctx, runx.Spec{Path: "gh", Args: []string{"pr", "list", "--state", "open", "--json", syncPRFields, "--limit", "100"}, Dir: repo, Timeout: 30 * time.Second})
+	prs, err := listOpenPRs(ctx, repo)
 	if err != nil {
-		return false, fmt.Errorf("gh pr list 失败: %w", err)
-	}
-	var prs []syncPR
-	if err := json.Unmarshal(out, &prs); err != nil {
-		return false, fmt.Errorf("gh pr list 输出不可解析: %w", err)
+		return false, err
 	}
 	for _, pr := range prs {
 		if !pr.fromRepo(target) || !strings.HasPrefix(pr.HeadRefName, coreSyncBranchPrefix) {
@@ -312,6 +297,18 @@ func syncPending(ctx context.Context, repo string, target githubRepo, branch str
 		}
 	}
 	return false, nil
+}
+
+func listOpenPRs(ctx context.Context, repo string) ([]syncPR, error) {
+	out, err := runx.Run(ctx, runx.Spec{Path: "gh", Args: []string{"pr", "list", "--state", "open", "--json", syncPRFields, "--limit", "100"}, Dir: repo, Timeout: 30 * time.Second})
+	if err != nil {
+		return nil, fmt.Errorf("gh pr list 失败: %w", err)
+	}
+	var prs []syncPR
+	if err := json.Unmarshal(out, &prs); err != nil {
+		return nil, fmt.Errorf("gh pr list 输出不可解析: %w", err)
+	}
+	return prs, nil
 }
 
 func viewSyncPR(ctx context.Context, repo, selector string) (syncPR, error) {
