@@ -386,3 +386,92 @@ func TestCoreSyncRecreatesMissingPR(t *testing.T) {
 		t.Fatalf("pr create called %d times, want the missing PR created once", n)
 	}
 }
+
+// TestCoreRestoreOpensPRWithoutMerge is OF-771: a repository rejected for
+// local core edits gets a recovery PR carrying only scripts/agent-gates/
+// changes, recreated on a later pass if `gh pr create` initially failed, and
+// never merged, checked, viewed, or closed by the driver; an existing open
+// recovery PR from any factory version stops new PRs without being closed.
+func TestCoreRestoreOpensPRWithoutMerge(t *testing.T) {
+	f := newCoreSyncFixture(t)
+	r := projects.Rejection{
+		Path:         f.repo,
+		Remote:       "github.com/example/repo",
+		Reason:       projects.ReasonCoreModified,
+		CoreModified: []string{"install.sh"},
+	}
+	branch := "chore/orca-factory-core-restore-" + gitIn(t, f.factory, "rev-parse", "--short", "HEAD")
+
+	if err := os.WriteFile(f.createFails, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.syncer.restore(context.Background(), r); err == nil {
+		t.Fatal("restore succeeded while pr create failed, want error")
+	}
+	if files := gitIn(t, f.origin, "diff", "--name-only", "main", branch); files != "scripts/agent-gates/install.sh" {
+		t.Fatalf("restore branch changed %q, want only scripts/agent-gates/install.sh", files)
+	}
+
+	view := fmt.Sprintf(`{"number":9,"state":"OPEN","headRefName":%q,"headRefOid":"abc123","mergeable":"MERGEABLE",%s,"changedFiles":1,"files":[{"path":"scripts/agent-gates/install.sh"}]}`+"\n", branch, sameRepoFields)
+	if err := os.WriteFile(f.prView, []byte(view), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.prChecks, []byte(`[{"name":"go","bucket":"pass"},{"name":"gate","bucket":"pass"}]`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(f.createFails); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := f.syncer.restore(context.Background(), r); err != nil {
+			t.Fatalf("restore after create recovery: %v", err)
+		}
+	}
+
+	b, err := os.ReadFile(f.ghLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := string(b)
+	for _, want := range []string{
+		"pr create --head " + branch + " --base main",
+		"- `scripts/agent-gates/install.sh` +1 -1",
+		"driver 不会自动合并本 PR",
+	} {
+		if !strings.Contains(log, want) {
+			t.Fatalf("gh log missing %q:\n%s", want, log)
+		}
+	}
+	if n := f.prCreates(t); n != 2 {
+		t.Fatalf("pr create called %d times, want 2 (1 failed + 1 recreated)", n)
+	}
+	for _, forbidden := range []string{"pr merge", "pr checks", "pr view"} {
+		if strings.Contains(log, forbidden) {
+			t.Fatalf("gh log must not contain %q:\n%s", forbidden, log)
+		}
+	}
+
+	f2 := newCoreSyncFixture(t)
+	if err := os.WriteFile(f2.prList, []byte(`[{"number":7,"state":"OPEN","headRefName":"chore/orca-factory-core-restore-0ld5a1",`+sameRepoFields+`}]`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r2 := projects.Rejection{
+		Path:         f2.repo,
+		Remote:       "github.com/example/repo",
+		Reason:       projects.ReasonCoreModified,
+		CoreModified: []string{"install.sh"},
+	}
+	if err := f2.syncer.restore(context.Background(), r2); err != nil {
+		t.Fatalf("restore with existing open recovery PR: %v", err)
+	}
+	if n := f2.prCreates(t); n != 0 {
+		t.Fatalf("pr create called %d times with existing open recovery PR, want 0", n)
+	}
+	b2, err := os.ReadFile(f2.ghLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b2), "pr close") {
+		t.Fatalf("gh log must not contain pr close:\n%s", b2)
+	}
+}
