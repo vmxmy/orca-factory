@@ -36,6 +36,7 @@ const (
 	ReasonOnboardable             Reason = "可接入"
 	ReasonPipelineNotInstalled    Reason = "未装流水线"
 	ReasonCheckFailed             Reason = "check 失败"
+	ReasonProfileInvalid          Reason = "配置无效"
 	ReasonLedgerNotFeishu         Reason = "账本不是飞书"
 	ReasonNoLedgerRow             Reason = "项目表无对应行"
 	ReasonProjectDisabled         Reason = "项目未启用"
@@ -144,7 +145,7 @@ func Discover(ctx context.Context, repos []orca.Repo, rows []issues.LedgerProjec
 		}
 		repository, err := config.LoadRegisteredRepository(repo.CanonicalKey, repo.Path)
 		if err != nil {
-			reject(ReasonCheckFailed)
+			reject(ReasonProfileInvalid + "：" + Reason(err.Error()))
 			continue
 		}
 		if repository.Env["AGENT_ISSUE_BACKEND"] != "feishu" {
