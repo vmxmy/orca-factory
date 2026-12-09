@@ -20,7 +20,11 @@ func runLedger(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: driver ledger append '<json>' | driver ledger stats [--all]")
 		return 2
 	}
-	env := issueEnvironment()
+	env, err := config.LedgerEnv()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ledger: %v\n", err)
+		return 1
+	}
 	if _, err := issues.Backend(env); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2

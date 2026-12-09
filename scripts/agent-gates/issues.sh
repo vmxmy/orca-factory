@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 case "${AGENT_ISSUE_BACKEND:-}" in
   github) : "${AGENT_GH_REPO:?AGENT_GH_REPO required}" ;;
-  feishu) : "${AGENT_FEISHU_BASE:?AGENT_FEISHU_BASE required}" ;;
+  feishu) ;;
   *) echo 'issues: AGENT_ISSUE_BACKEND must be github or feishu' >&2; exit 2 ;;
 esac
 fail() { echo "issues: $*" >&2; exit 2; }

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -239,4 +240,80 @@ func TestIssueMigrationWritesRequireStoppedServeAndDrain(t *testing.T) {
 			t.Fatalf("%v while serve holds lock: stdout=%q stderr=%q", args, out, errText)
 		}
 	}
+}
+
+func TestIssuesCLIUsesProfileFeishuBase(t *testing.T) {
+	home := t.TempDir()
+	configDir := filepath.Join(home, ".config", "orca-factory")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "profiles.toml"), []byte("default = 'daily'\n\n[profile.daily]\nAGENT_FEISHU_BASE = 'https://example.feishu.cn/base/PROFILEBASE'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var tablesPath string
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" {
+			_, _ = fmt.Fprint(w, `{"code":0,"msg":"ok","tenant_access_token":"test-token","expire":7200}`)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/tables") {
+			mu.Lock()
+			tablesPath = r.URL.Path
+			mu.Unlock()
+		}
+		http.Error(w, "stop", http.StatusInternalServerError)
+	}))
+	defer s.Close()
+
+	runSnapshot := func(extraEnv ...string) string {
+		t.Helper()
+		mu.Lock()
+		tablesPath = ""
+		mu.Unlock()
+		cmd := exec.Command(os.Args[0], "-test.run=^TestCLIProcess$", "--", "issues", "snapshot")
+		cmd.Env = append([]string{
+			"DRIVER_TEST_PROCESS=1",
+			"PATH=" + os.Getenv("PATH"),
+			"HOME=" + home,
+			"AGENT_DRIVER_STATE_ROOT=" + filepath.Join(home, "state"),
+			"AGENT_ISSUE_BACKEND=feishu",
+			"AGENT_FEISHU_PROJECT=github.com/o/r",
+			"AGENT_FEISHU_ENDPOINT=" + s.URL,
+			"AGENT_FEISHU_APP_ID=cli_test",
+			"AGENT_FEISHU_APP_SECRET=secret",
+		}, extraEnv...)
+		_ = cmd.Run()
+		mu.Lock()
+		defer mu.Unlock()
+		return tablesPath
+	}
+
+	t.Run("profile fills unset base", func(t *testing.T) {
+		if got := runSnapshot(); got != "/open-apis/base/v3/bases/PROFILEBASE/tables" {
+			t.Fatalf("tables path = %q, want /open-apis/base/v3/bases/PROFILEBASE/tables", got)
+		}
+	})
+	t.Run("process base wins", func(t *testing.T) {
+		if got := runSnapshot("AGENT_FEISHU_BASE=CALLERBASE"); got != "/open-apis/base/v3/bases/CALLERBASE/tables" {
+			t.Fatalf("tables path = %q, want /open-apis/base/v3/bases/CALLERBASE/tables", got)
+		}
+	})
+	t.Run("explicit empty base stays empty", func(t *testing.T) {
+		if got := runSnapshot("AGENT_FEISHU_BASE="); got != "" {
+			t.Fatalf("tables path = %q, want empty when AGENT_FEISHU_BASE is explicitly empty", got)
+		}
+	})
+	t.Run("reviewer fallback names an agent from driver.toml", func(t *testing.T) {
+		if err := os.WriteFile(filepath.Join(configDir, "driver.toml"), []byte("[agents.antigravity]\nbinary = 'agy'\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(configDir, "profiles.toml"), []byte("default = 'daily'\n\n[profile.daily]\nAGENT_FEISHU_BASE = 'https://example.feishu.cn/base/PROFILEBASE'\nAGENT_ROLE_REVIEWER_FALLBACK = 'antigravity:gemini-4-carbon-high:high'\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := runSnapshot(); got != "/open-apis/base/v3/bases/PROFILEBASE/tables" {
+			t.Fatalf("tables path = %q, want /open-apis/base/v3/bases/PROFILEBASE/tables", got)
+		}
+	})
 }
