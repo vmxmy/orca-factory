@@ -3,17 +3,27 @@ package scheduler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/vmxmy/orca-factory/driver/internal/github"
+	"github.com/vmxmy/orca-factory/driver/internal/infra"
 	"github.com/vmxmy/orca-factory/driver/internal/resolver"
 )
 
 func (r *Runtime) openResolutionPR(ctx context.Context, t Ticket, p *resolver.Record, proposal resolver.Resolution) error {
 	stop := func(reason string) error {
 		return r.escalateResolution(ctx, t, p, "open-pr "+reason, fmt.Sprintf("branch=%s head=%s", proposal.Branch, proposal.Head))
+	}
+	// A transient GitHub failure leaves the result receipt for the next round.
+	stopUnlessTransient := func(reason string, err error) error {
+		var transient *infra.Transient
+		if errors.As(err, &transient) {
+			return fmt.Errorf("open-pr %s: %w", reason, err)
+		}
+		return stop(reason)
 	}
 	if !strings.HasPrefix(proposal.Branch, "agent/"+t.Identifier+"/") {
 		return r.retryResolution(ctx, t, p, fmt.Sprintf("open-pr 分支必须是 agent/<票号>/<单元>，先把 head 推到该分支: branch=%s want=agent/%s/<单元>", proposal.Branch, t.Identifier))
@@ -31,14 +41,14 @@ func (r *Runtime) openResolutionPR(ctx context.Context, t Ticket, p *resolver.Re
 	}
 	head, err := gh.BranchSHA(ctx, owner, repo, proposal.Branch)
 	if err != nil {
-		return stop("remote branch read failed")
+		return stopUnlessTransient("remote branch read failed", err)
 	}
 	if head != proposal.Head {
 		return stop("remote branch head differs: " + head)
 	}
 	pr, err := gh.FindOpenPR(ctx, owner, repo, proposal.Branch)
 	if err != nil {
-		return stop("PR lookup failed")
+		return stopUnlessTransient("PR lookup failed", err)
 	}
 	task, err := r.Clients[t.Repo].Read(ctx, t.ID)
 	if err != nil {
@@ -54,7 +64,7 @@ func (r *Runtime) openResolutionPR(ctx context.Context, t Ticket, p *resolver.Re
 	if pr == nil {
 		created, err := gh.CreatePR(ctx, owner, repo, github.CreatePRRequest{Head: proposal.Branch, Base: "main", Title: proposal.Title, Body: reference + proposal.Body})
 		if err != nil {
-			return stop("PR creation failed; reconcile branch before resuming")
+			return stopUnlessTransient("PR creation failed; reconcile branch before resuming", err)
 		}
 		pr = &created
 	}

@@ -583,7 +583,7 @@ lane 2 只在 `AGENT_LANE2_AUTOMERGE=1` 时自动合并；未设置与 `0` 同�
 
 PR 改动命中 `AGENT_LANE2_MANUAL_GLOBS` 时走同一条复核路径（视作未经批准，同样写 `Agent处置: lane 2 复核` 并转处置 Agent），而不是无限等待；处置 Agent 权限内无法放行时按 OF-93 的 `escalateResolution` 转人工。交接 lane 非 2 而 PR 改动命中 `AGENT_LANE2_GLOBS`（改动命中 lane 2 路径但票未按 lane 2 验证）同样走这条复核路径，不再无限等待（OF-104）。PR 改动命中 `AGENT_LANE3_GLOBS`（密钥、部署文件等）不经处置 Agent，调度器直接写一条 `转人: ` 事件（`阶段: 转人`、`归属: 人`）并移出合并队列，因为 lane 3 排除在处置 Agent 和自动合并授权之外（OF-103）。三条路径都不阻塞同仓库后续票；至此合并策略不再有导致合并队列 Waiting 的分支。
 
-尚无 PR 时，处置 Agent 返回 `open-pr`，调度器核对远端 head、按分支复用或创建 PR。提案附同一 head 的 `handoff`（`pr` 填 0）时，调度器填入 PR 号、按 `merge` 提案的同一套校验直接进合并通道；未附时再开启下一次处置等待 CI 并提交 `merge`。分支或 PR 操作失败写证据并转人，不自动重试。
+尚无 PR 时，处置 Agent 返回 `open-pr`，调度器核对远端 head、按分支复用或创建 PR。提案附同一 head 的 `handoff`（`pr` 填 0）时，调度器填入 PR 号、按 `merge` 提案的同一套校验直接进合并通道；未附时再开启下一次处置等待 CI 并提交 `merge`。GitHub 返回瞬时错误（无响应、429、5xx）时不写事件，处置结果留到下一轮巡检重新应用，不设上限；其他分支或 PR 操作失败写证据并转人（auto 模式搁置），不自动重试。
 
 默认由 `driver resolve` 派发处置 Agent，提交绑定 queue/SHA 的结果后，常驻调度器在单实例锁内应用，无需人工重启。处置档位按 `AGENT_ROLE_RESOLVER`、`AGENT_TIER_STRONG`、`AGENT_TIER_DEFAULT` 的顺序取第一个非空值，三者都空时拒绝派工；角色规范见 `scripts/agent-gates/roles/resolver.md`。
 
