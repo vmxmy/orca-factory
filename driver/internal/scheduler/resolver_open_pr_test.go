@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -353,6 +354,191 @@ func TestResolverOpenPRWithHandoffEntersMergeQueue(t *testing.T) {
 			}
 			if !resolverApproved(Ticket{Resolution: record, Handoff: &got}) {
 				t.Fatalf("applied open-pr handoff not treated as a merge proposal: %+v", record)
+			}
+		})
+	}
+}
+
+// A GitHub call that gets no response must leave the result receipt for the
+// next round instead of parking: ZCP-733 and WAW-778 were parked for hours.
+func TestResolverOpenPRTransientGitHubRetriesNextRound(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	var pr github.PullRequest
+	if err := json.Unmarshal(recorded(t, "github-pr-open-clean.json"), &pr); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"branch-read", "pr-lookup", "pr-create", "pr-create-landed", "branch-missing"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := context.Background()
+			base := newFeishuClaimBase(t, true)
+			feishuServer := httptest.NewServer(base)
+			t.Cleanup(feishuServer.Close)
+			client, err := feishu.New(feishu.Options{Endpoint: feishuServer.URL, AppID: "cli_test", AppSecret: "secret"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			store, err := issues.NewFeishu(ctx, client, "BASE_TOKEN", "https://ledger.example/base/BASE_TOKEN", feishuClaimRepo, issues.FeishuOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tasks, err := store.List(ctx)
+			if err != nil || len(tasks) != 1 {
+				t.Fatalf("ticket list: %+v %v", tasks, err)
+			}
+			created := tasks[0]
+			branch := "agent/" + created.Identifier + "/executor"
+			opened := pr
+			opened.Head.Ref, opened.Head.Repo.FullName, opened.Base.Repo.FullName = branch, "o/r", "o/r"
+			var mu sync.Mutex
+			fault, landed, posts := true, false, 0
+			drop := func(w http.ResponseWriter) {
+				conn, _, err := http.NewResponseController(w).Hijack()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				_ = conn.Close()
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				switch {
+				case strings.Contains(r.URL.Path, "/commits/"):
+					if fault && mode == "branch-read" {
+						drop(w)
+						return
+					}
+					if fault && mode == "branch-missing" {
+						http.NotFound(w, r)
+						return
+					}
+					_ = json.NewEncoder(w).Encode(map[string]string{"sha": pr.Head.SHA})
+				case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/pulls"):
+					if fault && (mode == "pr-lookup" || mode == "pr-create-landed" && landed) {
+						drop(w)
+						return
+					}
+					list := []github.PullRequest{}
+					if landed {
+						list = append(list, opened)
+					}
+					_ = json.NewEncoder(w).Encode(list)
+				case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/pulls"):
+					posts++
+					var input github.CreatePRRequest
+					if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+						t.Error(err)
+					}
+					if fault && mode == "pr-create" {
+						drop(w)
+						return
+					}
+					opened.Body, landed = input.Body, true
+					if fault && mode == "pr-create-landed" {
+						drop(w)
+						return
+					}
+					_ = json.NewEncoder(w).Encode(opened)
+				case r.Method == "GET" && strings.HasSuffix(r.URL.Path, fmt.Sprintf("/pulls/%d", pr.Number)):
+					_ = json.NewEncoder(w).Encode(opened)
+				default:
+					t.Errorf("unexpected %s %s", r.Method, r.URL)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			gh, err := github.New(github.Options{BaseURL: server.URL, HTTPClient: server.Client(), Token: func(context.Context) (string, error) { return "test", nil }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime := &Runtime{GitHub: gh, Orca: &fakeOrca{}, StateRoot: t.TempDir(), Clients: map[string]issues.Store{"/repo": store}, Repositories: map[string]config.Repository{"/repo": {Env: map[string]string{"AGENT_GH_REPO": "o/r", "AGENT_MODE": "auto"}}}}
+			spec := "UNIT: executor\nSCOPE: driver/**\nCHECK: make test\nCHECK_IS_NEW_TEST: no\nCHECK_TEST_FILES: \nCHECK_ASSERTION: \nLANE: 2\n"
+			h := merge.Handoff{Version: 1, TicketID: created.ID, Identifier: created.Identifier, Repository: "o/r", Head: pr.Head.SHA, Baseline: strings.Repeat("b", 40), Unit: "executor", QueueID: "q-open-pr", Lane: 2, Attempt: 1, EnqueuedAt: time.Now(), Run: "run", Task: "task", Worktree: "/repo/wt", GateSpec: spec, GateOutput: "UNIT executor\nVERDICT green\nSTEP all\nREASON passed\nEVIDENCE test\nSCOPE driver/**\nLANE 2", ReviewOutput: `{"verdict":"green","step":"review"}`}
+			raw, _ := json.Marshal(resolver.Resolution{Action: "open-pr", Branch: branch, Head: pr.Head.SHA, Title: "Recover PR", Body: "Verified fix", Reason: "gate passed", Handoff: &h})
+			ticket := Ticket{ID: created.ID, Identifier: created.Identifier, Repo: "/repo", Owner: machine.OwnerResolver, Phase: machine.PhaseResolver, Resolution: &resolver.Record{Version: 1, Attempt: 2, Phase: "result", TopUsed: true, Result: string(raw)}}
+			initial, _ := json.Marshal(ticket.Resolution)
+			base.mu.Lock()
+			base.rows["tblE"] = []map[string]any{{
+				"_id": "recE0", "票据": []feishu.LinkRef{{ID: "recA"}},
+				"创建时间": "2026-10-15T00:09:00.000+08:00", "修改时间": "2026-10-15T00:09:00.000+08:00",
+				"正文": "阶段: Agent处置\n归属: 处置Agent\n" + resolver.Prefix + string(initial),
+			}}
+			base.mu.Unlock()
+			reread := func() (bool, []task.Comment, *resolver.Record) {
+				issue, err := store.Read(ctx, created.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				parked := false
+				for _, label := range issue.Labels.Nodes {
+					parked = parked || label.Name == parkedLabel
+				}
+				comments, err := store.ListComments(ctx, created.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				record, err := readResolution(comments)
+				if err != nil || record == nil {
+					t.Fatalf("missing receipt: %+v %v", comments, err)
+				}
+				return parked, comments, record
+			}
+			hasPark := func(comments []task.Comment, prefix string) bool {
+				for _, c := range comments {
+					if strings.HasPrefix(c.Body, prefix) {
+						return true
+					}
+				}
+				return false
+			}
+
+			err = runtime.applyResolution(ctx, ticket)
+			parked, comments, record := reread()
+			if mode == "branch-missing" {
+				if err != nil || !parked || !hasPark(comments, "搁置：open-pr remote branch read failed") {
+					t.Fatalf("404 not parked: parked=%v err=%v comments=%+v", parked, err, comments)
+				}
+				return
+			}
+			base.mu.Lock()
+			events, updates := base.events, base.updates
+			base.mu.Unlock()
+			if events != 0 || updates != 0 || parked || hasPark(comments, "搁置：") || err == nil {
+				t.Fatalf("transient GitHub failure changed the ticket: parked=%v events=%d updates=%d err=%v", parked, events, updates, err)
+			}
+			if record.Phase != "result" || record.Result != string(raw) {
+				t.Fatalf("result receipt not kept for the next round: %+v", record)
+			}
+
+			mu.Lock()
+			fault = false
+			mu.Unlock()
+			ticket.Resolution = record
+			if err := runtime.applyResolution(ctx, ticket); err != nil {
+				t.Fatalf("second round: %v", err)
+			}
+			parked, comments, record = reread()
+			wantPosts := 1
+			if mode == "pr-create" {
+				wantPosts = 2
+			}
+			mu.Lock()
+			gotPosts, gotLanded := posts, landed
+			mu.Unlock()
+			if !gotLanded || gotPosts != wantPosts {
+				t.Fatalf("PR created=%v POST count %d want %d", gotLanded, gotPosts, wantPosts)
+			}
+			body := comments[len(comments)-1].Body
+			_, frozen, ok := strings.Cut(body, merge.HandoffPrefix)
+			if !ok {
+				t.Fatalf("missing merge handoff: %q", body)
+			}
+			var got merge.Handoff
+			if err := json.Unmarshal([]byte(strings.SplitN(frozen, "\n", 2)[0]), &got); err != nil || got.PR != pr.Number || got.QueueID != h.QueueID {
+				t.Fatalf("handoff PR not filled: %+v %v", got, err)
+			}
+			if !strings.Contains(body, "阶段: "+string(machine.PhaseMergeQueue)+"\n归属: "+string(machine.OwnerMerge)) || record.Phase != "applied" || parked || hasPark(comments, "搁置：") {
+				t.Fatalf("ticket not handed to merge lane: parked=%v %+v %q", parked, record, body)
 			}
 		})
 	}
