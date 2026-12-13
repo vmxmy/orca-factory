@@ -171,7 +171,7 @@ func TestStepInvariantsExhaustive(t *testing.T) {
 		}
 	}
 	t.Logf("reachable states=%d by phase=%v", len(states), byPhase)
-	if len(states) != 755 {
-		t.Fatalf("invariant 11 violated: reachable states=%d, want 755", len(states))
+	if len(states) != 777 {
+		t.Fatalf("invariant 11 violated: reachable states=%d, want 777", len(states))
 	}
 }

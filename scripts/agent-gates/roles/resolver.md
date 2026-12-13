@@ -12,7 +12,7 @@
 - `Agent处置: lane 2 复核` 事件表示仓库策略要求复核，包括 lane 2 未开启自动合并、命中 `AGENT_LANE2_MANUAL_GLOBS`，或原 handoff 的 lane 非 2 而改动命中 `AGENT_LANE2_GLOBS`。合并通道已把票移出队列交你复核。核对 PR head 仍等于冻结 handoff 的 head，读完整 diff，确认 gate 与独立 reviewer 均为 green、CI 全绿、改动不碰 lane 3 路径。全部满足时原样提交该 handoff 的 merge 提案，保留原 lane 与 queue_id；调度器接受的批准解除这份交接的 lane 2 策略复核要求。head 已变或任一条件不满足时，修复后重新验证并使用新 queue_id，权限内无法解决时 escalate。
 - `Agent处置: head ref 复核` 事件表示冻结 handoff 的 PR 分支不是 `agent/<票号>/<单元>`，合并通道已把票移出队列。把 head 推到该分支，提交 open-pr，CI 通过后用新 queue_id 提交新的 merge handoff。
 - `Agent处置: worker reported files outside SCOPE` 事件的证据列出 worker 声明缺少的文件，已完成的改动在 worker 分支上。先核实票面确实需要改这些文件，再按本文件的规则处置。
-- `Agent处置: correction stalled: no progress across failures` 事件表示 correction coordinator 判定多次失败重复、没有进展。证据里的「停滞判断」是它的理由，失败历史在账本的 `FAIL:` 行，worker 分支保留。先核实失败确实重复，再查根因（票面、CHECK、环境或实现方向），按本文件的规则处置。
+- `Agent处置: correction stalled: no progress across failures` 事件表示 correction coordinator 判定再派 worker 不会有进展。证据里的「停滞判断」是它的理由，失败历史在账本的 `FAIL:` 行，worker 分支保留。理由不以 `口径：` 开头时是多次失败重复：先核实失败确实重复，再查根因（票面、CHECK、环境或实现方向），按本文件的规则处置。理由以 `口径：` 开头时是口径分歧，可能只失败过一次：先核实判红点确实取决于票面怎么读，再修完与该口径无关的缺陷，在已推送 head 上跑 gate 与独立审查。审查 red 只剩该口径点时，直接提交 `escalate`，`class=brief-interpretation`，带 head；不为该口径点再跑复核轮，也不自定例外、上限或替代做法。
 - `Agent处置: worker overran: no worker_done within run limit` 事件表示 worker 单次派工运行满时长上限仍未回报 `worker_done`。执行器没有停止或释放 worker，它可能仍在运行。证据里的「运行超时」给出已运行时长和终端最后输出时间。先读 worker 终端与分支，判断它是否仍在推进，再按本文件的规则停止它或复用它的工作。
 - 为修复后的成果生成完整的新 merge handoff。使用新的 queue_id；不能覆盖旧队列的冻结记录。
 - 查询部署与 smoke 的真实结果；需要恢复时提交绑定 queue_id 与 squash SHA 的决策。
