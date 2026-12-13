@@ -77,8 +77,8 @@ func TestAgentCliBuiltins(t *testing.T) {
 			if args := p.CorrectionArgv("chosen", "high", "prompt", "/work"); !slices.Equal(args, tc.correction) {
 				t.Errorf("correction = %q; want %q", args, tc.correction)
 			}
-			if p.Executable() != tc.agent || p.CorrectionStdin() != tc.stdin {
-				t.Errorf("executable = %q, correction stdin = %t; want %q, %t", p.Executable(), p.CorrectionStdin(), tc.agent, tc.stdin)
+			if p.Executable() != tc.agent || p.CorrectionStdin() != tc.stdin || !p.ReviewStdin() {
+				t.Errorf("executable = %q, correction stdin = %t, review stdin = %t; want %q, %t, true", p.Executable(), p.CorrectionStdin(), p.ReviewStdin(), tc.agent, tc.stdin)
 			}
 		})
 	}
@@ -469,6 +469,26 @@ func TestInlineAgentPrompt(t *testing.T) {
 	}
 }
 
+func TestProfileReviewStdin(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"empty", nil, true},
+		{"stdin flag", []string{"--model", "{model}", "-"}, true},
+		{"separate prompt arg", []string{"--print", "{prompt}"}, false},
+		{"inline prompt arg", []string{"--print={prompt}", "--model", "{model}"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := agentcli.Profile{ReviewArgs: tc.args}
+			if got := p.ReviewStdin(); got != tc.want {
+				t.Fatalf("ReviewStdin() = %t; want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestProfileProbeTimeout(t *testing.T) {
 	t.Cleanup(func() { agentcli.Configure(nil) })
 	home := t.TempDir()
@@ -589,7 +609,7 @@ func TestTOMLProfileMatchesBuiltin(t *testing.T) {
 			if !ok || !mirrored {
 				t.Fatalf("Lookup: %s %t, %s %t", builtin, ok, mirror, mirrored)
 			}
-			if got.Executable() != want.Executable() || got.ProbeLimit() != want.ProbeLimit() || got.ReviewLimit() != want.ReviewLimit() || got.CorrectionStdin() != want.CorrectionStdin() || got.InheritEnv("ANTHROPIC_BASE_URL") != want.InheritEnv("ANTHROPIC_BASE_URL") {
+			if got.Executable() != want.Executable() || got.ProbeLimit() != want.ProbeLimit() || got.ReviewLimit() != want.ReviewLimit() || got.CorrectionStdin() != want.CorrectionStdin() || got.ReviewStdin() != want.ReviewStdin() || got.InheritEnv("ANTHROPIC_BASE_URL") != want.InheritEnv("ANTHROPIC_BASE_URL") {
 				t.Errorf("profile capabilities differ: %+v; want %+v", got, want)
 			}
 			for _, model := range []string{"chosen", "", "opus[1m]", "model$", "model$[v2"} {

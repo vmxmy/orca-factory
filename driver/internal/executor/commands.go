@@ -20,6 +20,9 @@ import (
 const (
 	gateTimeout  = 60 * time.Minute
 	gateLockWait = 30 * time.Minute
+	// Linux limits a single execve argument to 131072 bytes; reserve headroom
+	// for fixed flag prefixes around {prompt}.
+	reviewArgvPromptLimit = 120000
 )
 
 // Commands runs all subprocesses through runx. ReviewerCommand is trusted local
@@ -211,6 +214,36 @@ func (c *Commands) Review(ctx context.Context, repo, base, head string, estimate
 		return "", tier, err
 	}
 	input = rules + "\n\n" + input
+	retryCandidates := candidates
+	if len(candidates) > 0 && len(input) > reviewArgvPromptLimit {
+		eligible := make([]modelhealth.Ref, 0, len(candidates))
+		for _, ref := range candidates {
+			if p, _ := agentcli.Lookup(ref.Agent); p.ReviewStdin() {
+				eligible = append(eligible, ref)
+			}
+		}
+		retryCandidates = eligible
+		if p, _ := agentcli.Lookup(used.Agent); !p.ReviewStdin() && len(eligible) > 0 {
+			selected, ok := eligible[0], true
+			if c.StateRoot != "" {
+				if registry, openErr := modelhealth.Open(c.StateRoot); openErr != nil {
+					runx.LoggerFrom(ctx).Warn("reviewer model registry unavailable; using first stdin candidate", "tier", tier, "err", openErr)
+				} else {
+					selected, ok = registry.Select(eligible, time.Now())
+				}
+			}
+			if ok {
+				if generated, genErr := config.GenerateReviewerCommand(selected.String()); genErr != nil {
+					runx.LoggerFrom(ctx).Warn("reviewer fallback command invalid; keeping configured model", "tier", tier, "selected", selected.String(), "err", genErr)
+				} else {
+					skipped := used
+					command, used = generated, selected
+					runx.LoggerFrom(ctx).Info("reviewer candidate skipped: prompt exceeds argv limit",
+						"tier", tier, "skipped", skipped.String(), "selected", used.String(), "input_bytes", len(input), "limit", reviewArgvPromptLimit)
+				}
+			}
+		}
+	}
 	// runx intentionally has no stdin field. A private file outside the checkout
 	// supplies stdin through a fixed shell wrapper; no diff bytes become shell source.
 	name := filepath.Join(parent, "input")
@@ -232,7 +265,7 @@ func (c *Commands) Review(ctx context.Context, repo, base, head string, estimate
 	if err == nil {
 		return string(b), tier, nil
 	}
-	next, retry, modelErr := config.RetryAfterModelError(c.StateRoot, used, candidates, b, err, time.Now())
+	next, retry, modelErr := config.RetryAfterModelError(c.StateRoot, used, retryCandidates, b, err, time.Now())
 	if modelErr != nil {
 		runx.LoggerFrom(ctx).Warn("reviewer model error not recorded", "tier", tier, "err", modelErr)
 	}

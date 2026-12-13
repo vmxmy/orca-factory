@@ -222,6 +222,15 @@ func (p Profile) CorrectionStdin() bool {
 	return true
 }
 
+func (p Profile) ReviewStdin() bool {
+	for _, arg := range p.ReviewArgs {
+		if strings.Contains(arg, "{prompt}") {
+			return false
+		}
+	}
+	return true
+}
+
 // A leading tilde or hash has shell syntax; inside an argument both are literal.
 const shellWordPattern = `[a-zA-Z0-9\x{80}-\x{10ffff}_.,/@%+=:^-][a-zA-Z0-9\x{80}-\x{10ffff}_.,/@%+=:~#!{}^-]*`
 
