@@ -183,7 +183,7 @@ func (r *Runtime) deploySelf(ctx context.Context, t Ticket, p *merge.Progress) e
 		d.Reason = err.Error()
 		return errors.Join(err, r.deploymentReceipt(ctx, t, p))
 	}
-	if r.runningContains(ctx, t.Repo, sha) {
+	if r.runningCovers(ctx, t.Repo, sha) {
 		if err = os.Remove(idleTimeout); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -416,6 +416,29 @@ func (r *Runtime) runningContains(ctx context.Context, repo, sha string) bool {
 	return err == nil
 }
 
+// runningCovers reports whether this serve's version contains sha or differs
+// from it only outside DriverBinaryInput paths. Unresolvable versions or diff
+// errors count as not covering sha.
+func (r *Runtime) runningCovers(ctx context.Context, repo, sha string) bool {
+	if r.runningContains(ctx, repo, sha) {
+		return true
+	}
+	if r.Version == "" {
+		return false
+	}
+	out, err := r.runFor(ctx, time.Minute, repo, "git", "diff", "--name-only", "--no-renames", "-z", r.Version, sha, "--")
+	if err != nil {
+		runx.LoggerFrom(ctx).Info("cannot diff running driver against target SHA", "running", r.Version, "sha", sha, "err", err)
+		return false
+	}
+	for _, path := range strings.Split(string(out), "\x00") {
+		if DriverBinaryInput(path) {
+			return false
+		}
+	}
+	return true
+}
+
 // installSelf arms the guard before the rename, so a serve killed between the
 // rename and the restart still gets the rollback if the new binary fails.
 func (r *Runtime) installSelf(ctx context.Context, repo, sha string) (replaced bool, err error) {
@@ -636,7 +659,7 @@ func (r *Runtime) smokeSelf(ctx context.Context, t Ticket, p *merge.Progress) er
 	if err != nil {
 		return err
 	}
-	contained := !ok && r.runningContains(ctx, t.Repo, sha)
+	contained := !ok && r.runningCovers(ctx, t.Repo, sha)
 	if !ok && !contained {
 		return r.retryOrPauseSelf(ctx, t, p)
 	}
@@ -652,7 +675,7 @@ func (r *Runtime) smokeSelf(ctx context.Context, t Ticket, p *merge.Progress) er
 			return errors.Join(err, ctx.Err())
 		}
 		if contained {
-			return errors.Join(err, r.pauseSelf(ctx, t, p, "self deployment smoke failed; the running driver already contains the squash SHA, nothing to roll back"))
+			return errors.Join(err, r.pauseSelf(ctx, t, p, "self deployment smoke failed; the running driver already covers the squash SHA, nothing to roll back"))
 		}
 		return errors.Join(err, r.pauseBatchBeforeRollback(ctx, t, p, "self deployment smoke failed; previous driver restored"), r.rollbackSelf(ctx, p, "self deployment smoke failed; previous driver restored"))
 	}

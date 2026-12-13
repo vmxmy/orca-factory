@@ -280,7 +280,7 @@ jq -cR 'fromjson? | select(.time >= "2026-11-30T14:00" and .time < "2026-11-30T1
 
 批恢复命令仍绑定所选票原来的 queue 和 squash SHA，同时核对所有成员，再给全批写同一恢复决定。任一成员不允许该转换便拒绝，dry-run 核验全批且不写入。恢复写入中断会保留屏障，使用相同动作、操作者和理由可续写已持久化的决定；如果巡检已将成员再次暂停，则需新的恢复决定。部分 smoke-intent 写入留下不同执行标志时，整批 retry-smoke 根据任一成员的 smoke 预留或已持久化的 retry-smoke 决定恢复；confirm-passed 先核对当前 driver 版本包含 `batch.sha`，再把操作员核实的通过结果记给全批；dry-run 和中断后的恢复重放也执行该核对。不能修改批成员或冻结 handoff 来绕过。
 
-1. 取得状态目录下的 `deploy.lock`。它与人工 `deploy.sh` 是同一把 flock；锁被占用时本轮跳过，下一轮重试。取得锁后先读维护模式，是 `frozen` 时按第 2 步的 frozen 规则保持 `pending`；否则核对当前 serve 的 `main.version`：它等于 squash SHA，或在仓库检出里是 squash SHA 的后代（`git merge-base --is-ancestor`，`deploy.sh` 写入的短 SHA 也适用），说明人工部署已上线更新的提交（OF-558）。这时不 drain、不备份、不构建、不替换，账本写 `deploy-intent` 后直接走第 8 步的 smoke。祖先关系查不出来（例如检出里没有该版本）时记 WARN，按不包含处理，照常安装。
+1. 取得状态目录下的 `deploy.lock`。它与人工 `deploy.sh` 是同一把 flock；锁被占用时本轮跳过，下一轮重试。取得锁后先读维护模式，是 `frozen` 时按第 2 步的 frozen 规则保持 `pending`；否则核对当前 serve 的 `main.version` 是否满足「版本覆盖」：等于目标 SHA 或在仓库检出里是其后代（`git merge-base --is-ancestor`，`deploy.sh` 写入的短 SHA 也适用，OF-558），或两者之间 `git diff --name-only --no-renames` 不含 driver 二进制输入（OF-835）。二进制输入定义为以 `driver/` 开头且不以 `.md` 或 `_test.go` 结尾的路径；构建在 `driver/` 子模块目录执行 `go build ./cmd/driver`，`driver/` 以外的文件不进入编译后的二进制。批部署按最终部署 SHA（`batch.sha`）计算。满足版本覆盖时不 drain、不等空闲、不备份、不构建、不替换、不重启，账本写 `deploy-intent` 后直接走第 8 步的 smoke。版本为空、无法解析或差异算不出来时按有二进制输入处理，照常安装。
 2. 保持 `deployment.state=pending`，先读维护模式。模式是 `running` 时，写 `self-deploy/<sha>.drained` 标记并 drain，部署结束时凭该标记恢复 `running`；结束时模式已不是 `draining`（例如构建期间人工 freeze）则只删标记，不改维护模式。drain 与恢复 `running` 都用 `maintenance.SetFromWithin` 按读到的模式条件写入：读模式之后人工改成 `draining` 或 `frozen` 时不写，不写标记，人工设的模式保留。模式是人工设的 `draining` 时，照常部署，不写标记，结束后维护模式仍是 `draining`，由人工恢复。模式是 `frozen` 时，不构建、不重启，部署保持 `pending`，回执 `reason` 写「维护模式为 frozen，暂不部署」，并删除本次的 `drained` 与 `idle-wait` 标记，维护状态改由人工管理，解除冻结后重新计算等待起点；下一轮再读。首次进入等待时写 `self-deploy/<sha>.idle-wait` 标记（`<RFC3339Nano 开始时刻> <已回报的等待时长>`）记下等待起点。之后每轮巡检取锁，按上述规则再读维护模式：已变回 `running`（例如两轮之间人工 `deploy.sh` 退出时恢复）就重新 drain 并写 `drained` 标记，不重设等待起点；是 `frozen` 就按 frozen 规则处理。再检查一次 `writersActive`，为 false 才继续，不再等待 `sessionsActive`（活着的执行器与处置 Agent 运行在 driver 单元 cgroup 之外，重启后由新 serve 按心跳接管，排空期间到达派工点被拒后也会原地 Resume；人工 `deploy.sh` 仍等两者）；否则本轮放锁返回等待，下一轮再查，最多 1 小时（OF-580、OF-836）。空闲后、写 `deploy-intent` 前再核对一次维护模式，此时是 `frozen` 同样不部署。等待不占用调度循环：同一 serve 的其他仓库照常合并、部署、回收已有执行器与处置结果，status 快照照常刷新；drain 是全局维护状态，所有仓库的新认领与派工照旧被拒，本仓库合并队列仍等这次部署完成。版本并存的约束见 [CONTRACTS.md](CONTRACTS.md) 的「自部署期间的版本并存」。
 3. 空闲后，账本写 `deployment.state=deploy-intent`。安装开始（第 6 步）后，serve 不会再次安装这个 SHA。
 4. 把当前二进制备份到 `deploy-backups/self-<sha>/`。备份已存在时不覆盖。
@@ -700,11 +700,11 @@ driver resume-deployment --issue ENG-1 --queue 'QUEUE_ID' \
 
 去掉 `--dry-run` 写入人工决定，然后重启 `driver serve`。命令只追加带操作者、理由、时间、动作的主账本 Progress 证据，不直接运行 smoke、合并或标记 Done；调度器在后续 tick 对账并推进。
 
-- `confirm-passed`：人工确认该 squash 的所有部署与 smoke 验证都已通过；适用于 smoke 已执行但结果未持久确认。不会重跑 smoke。自部署先核对当前 driver 版本包含部署 SHA，批部署核对 `batch.sha`；dry-run 同样核对，失败时不写恢复回执。
+- `confirm-passed`：人工确认该 squash 的所有部署与 smoke 验证都已通过；适用于 smoke 已执行但结果未持久确认。不会重跑 smoke。自部署先核对当前 driver 版本覆盖部署 SHA，批部署核对 `batch.sha`；dry-run 同样核对，失败时不写恢复回执。
 - `retry-workflow`：人工处理部署失败后，重新查询同一 squash 的 workflow；自部署没有 workflow，此动作表示重新安装，上次恢复是 `retry-smoke` 时拒绝。若 smoke 可能执行过则拒绝此动作。
 - `retry-smoke`：完成副作用对账、确认可安全重新执行后，明确授权再执行一次 smoke；配置了 workflow 时仍先检查它。
 
-自部署 `confirm-passed` 与涉及 `driver/` 的 resolver `landed-done` 共用版本包含判定：当前 driver 进程的 `main.version` 等于目标完整 SHA，或仓库检出中的 `git merge-base --is-ancestor <目标 SHA> <main.version>` 成功。短 SHA 解析为目标提交或其后代也算包含；空版本、无法解析的版本、祖先关系查询失败均拒绝放行。`resume-deployment` 使用命令进程自身的版本，因此应运行已安装的 driver。原 queue 与 squash SHA 的身份核对仍精确匹配。
+自部署 `confirm-passed` 与涉及 `driver/` 的 resolver `landed-done` 共用版本覆盖判定：当前 driver 进程的 `main.version` 等于目标完整 SHA，或仓库检出中的 `git merge-base --is-ancestor <目标 SHA> <main.version>` 成功，或两者之间 `git diff --name-only --no-renames` 不含 driver 二进制输入（以 `driver/` 开头且不以 `.md` 或 `_test.go` 结尾的路径）。短 SHA 解析为目标提交、后代或无二进制输入差异的版本也算覆盖；空版本、无法解析的版本、祖先关系或差异查询失败均拒绝放行。`resume-deployment` 使用命令进程自身的版本，因此应运行已安装的 driver。原 queue 与 squash SHA 的身份核对仍精确匹配。
 
 缺少操作者/理由、错误 queue/SHA、非待人工恢复状态或冲突证据均拒绝。响应丢失时先用 dry-run/票评论核对已保存的决定，不将命令退出失败当成尚未写入。原始矛盾/损坏证据需要人工核对，恢复命令不会覆写历史。
 

@@ -490,7 +490,7 @@ func (r *Runtime) applyLandedDone(ctx context.Context, t Ticket, p *resolver.Rec
 	}
 	installed := "not involved"
 	if driverChange {
-		if !r.runningContains(ctx, t.Repo, proposal.SHA) {
+		if !r.runningCovers(ctx, t.Repo, proposal.SHA) {
 			return reject("installed driver does not contain the merge SHA")
 		}
 		installed = "contains sha"
