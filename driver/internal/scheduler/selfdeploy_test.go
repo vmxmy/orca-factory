@@ -16,6 +16,7 @@ import (
 
 	"github.com/vmxmy/orca-factory/driver/internal/config"
 	"github.com/vmxmy/orca-factory/driver/internal/maintenance"
+	"github.com/vmxmy/orca-factory/driver/internal/resolver"
 	"github.com/vmxmy/orca-factory/driver/internal/runx"
 	"github.com/vmxmy/orca-factory/driver/internal/task"
 )
@@ -984,9 +985,8 @@ func TestSelfDeployConfirmPassedAfterRollbackRequiresInstalledVersion(t *testing
 			t.Run(fmt.Sprintf("%s/dry=%t", running, dry), func(t *testing.T) {
 				f, h := newSelfDeployFixture(t)
 				repo := f.repos[0].Path
-				tree := gitMergeTest(t, repo, "rev-parse", "HEAD^{tree}")
-				sha := gitMergeTest(t, repo, "commit-tree", tree, "-p", f.main, "-m", "squash")
-				newer := gitMergeTest(t, repo, "commit-tree", tree, "-p", sha, "-m", "manual deployment")
+				sha := commitOnto(t, repo, f.main, map[string]string{"feature": "feature", "driver/main.go": "package main\n"})
+				newer := gitMergeTest(t, repo, "commit-tree", sha+"^{tree}", "-p", sha, "-m", "manual deployment")
 				f.prBody["merge_commit_sha"] = sha
 				firstServe(t, f, h)
 				h.smokeOut, h.smokeErr = nil, errors.New("driver.toml does not load")
@@ -1135,6 +1135,209 @@ func TestSelfDeployDrainEndsWhenTicketUnread(t *testing.T) {
 			firstServe(t, f, h)
 			if h.builds != 1 || lastState(f) != "deploy-intent" {
 				t.Fatalf("deployment lost after the release: builds=%d state=%s", h.builds, lastState(f))
+			}
+		})
+	}
+}
+
+func commitOnto(t *testing.T, repo, parent string, files map[string]string) string {
+	t.Helper()
+	wt := filepath.Join(t.TempDir(), "wt")
+	gitMergeTest(t, repo, "worktree", "add", "--detach", wt, parent)
+	defer gitMergeTest(t, repo, "worktree", "remove", "--force", wt)
+	for rel, content := range files {
+		full := filepath.Join(wt, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitMergeTest(t, wt, "add", "-A")
+	gitMergeTest(t, wt, "commit", "-m", "test commit")
+	return gitMergeTest(t, wt, "rev-parse", "HEAD")
+}
+
+func TestSelfDeploySkipsInstallWithoutBinaryChange(t *testing.T) {
+	const movedContent = "package moved\n\nfunc Value() string {\n\treturn \"moved binary input content\"\n}\n"
+	cases := []struct {
+		name         string
+		runningFiles map[string]string
+		files        map[string]string
+		wantSkip     bool
+	}{
+		{
+			name: "docs and roles",
+			files: map[string]string{
+				"driver/README.md":                        "docs\n",
+				"driver/testdata/x.md":                    "testdata doc\n",
+				"core/roles/intake.md":                    "role\n",
+				"scripts/local-runner/maintenance/OF-1.md": "note\n",
+			},
+			wantSkip: true,
+		},
+		{
+			name:     "go tests",
+			files:    map[string]string{"driver/internal/scheduler/x_test.go": "package scheduler\n"},
+			wantSkip: true,
+		},
+		{
+			name:  "go source",
+			files: map[string]string{"driver/internal/scheduler/x.go": "package scheduler\n"},
+		},
+		{
+			name:  "module sums",
+			files: map[string]string{"driver/go.sum": "example.com/x v1.0.0 h1:abc=\n"},
+		},
+		{
+			name:  "embedded unit",
+			files: map[string]string{"driver/deploy/systemd/x.service": "[Unit]\n"},
+		},
+		{
+			name:  "embedded prices",
+			files: map[string]string{"driver/internal/usage/prices.json": "{}\n"},
+		},
+		{
+			name:  "testdata",
+			files: map[string]string{"driver/testdata/x.json": "{}\n"},
+		},
+		{
+			name:  "build file",
+			files: map[string]string{"driver/Makefile": "all:\n"},
+		},
+		{
+			name:         "binary input moved out of driver",
+			runningFiles: map[string]string{"driver/internal/moved/moved.go": movedContent},
+			files:        map[string]string{"docs/moved.go": movedContent},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, h := newSelfDeployFixture(t)
+			repo := f.repos[0].Path
+			running := f.main
+			if len(tc.runningFiles) > 0 {
+				running = commitOnto(t, repo, f.main, tc.runningFiles)
+			}
+			squashFiles := map[string]string{"feature": "feature"}
+			for k, v := range tc.files {
+				squashFiles[k] = v
+			}
+			squash := commitOnto(t, repo, f.main, squashFiles)
+			if err := os.WriteFile(h.driver, fakeDriver(running), 0700); err != nil {
+				t.Fatal(err)
+			}
+			f.runtime.Version = running
+			f.prBody["merge_commit_sha"] = squash
+			err := (&Scheduler{Config: f.config, Repositories: f.repos, Backend: f.runtime}).Tick(context.Background())
+			if tc.wantSkip {
+				if err != nil {
+					t.Fatalf("Tick returned error on skip path: %v", err)
+				}
+				if h.builds != 0 || h.restarts != 0 || h.guard != nil || h.smokes != 1 {
+					t.Fatalf("skip path ran install or missed smoke: builds=%d restarts=%d guard=%v smokes=%d", h.builds, h.restarts, h.guard, h.smokes)
+				}
+				if _, statErr := os.Stat(filepath.Join(f.runtime.StateRoot, "maintenance.json")); !errors.Is(statErr, os.ErrNotExist) {
+					t.Fatalf("skip path touched maintenance.json: statErr=%v", statErr)
+				}
+				if markerExists(f, squash, markerIdleWait) {
+					t.Fatalf("skip path created idle-wait marker for %s", squash)
+				}
+				receipts := strings.Join(f.tracker.bodies, "\n")
+				if !strings.Contains(receipts, `"state":"deploy-intent"`) || !strings.Contains(receipts, `"state":"smoke-intent"`) || lastState(f) != "passed" || f.tracker.issue.State.Name != "Done" {
+					t.Fatalf("skip path receipts or state unexpected: state=%s last=%s receipts=%q", f.tracker.issue.State.Name, lastState(f), receipts)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("Tick returned nil on install path; expected restart error")
+			}
+			if h.builds != 1 || h.restarts != 1 || lastState(f) != "deploy-intent" || maintenanceMode(t) != "draining" {
+				t.Fatalf("install path unexpected: builds=%d restarts=%d state=%s mode=%s", h.builds, h.restarts, lastState(f), maintenanceMode(t))
+			}
+		})
+	}
+}
+
+func TestBinaryIdenticalDriverCountsAsDeployed(t *testing.T) {
+	cases := []struct {
+		name     string
+		binary   bool
+		accepted bool
+	}{
+		{name: "docs only", binary: false, accepted: true},
+		{name: "binary change", binary: true, accepted: false},
+	}
+	for _, tc := range cases {
+		t.Run("confirm-passed/"+tc.name, func(t *testing.T) {
+			f, h := newSelfDeployFixture(t)
+			repo := f.repos[0].Path
+			files := map[string]string{"feature": "feature", "driver/README.md": "x"}
+			if tc.binary {
+				files["driver/x.go"] = "package driver\n"
+			}
+			sha := commitOnto(t, repo, f.main, files)
+			f.prBody["merge_commit_sha"] = sha
+			firstServe(t, f, h)
+			h.smokeOut, h.smokeErr = nil, errors.New("driver.toml does not load")
+			_ = serveAs(f, h, sha)
+			_ = serveAs(f, h, "old")
+			if lastState(f) != "paused" {
+				t.Fatalf("rollback not paused: state=%s", lastState(f))
+			}
+			recovered := *f.runtime
+			recovered.GitHub = nil
+			recovered.Version = f.main
+			if err := os.WriteFile(h.driver, fakeDriver(f.main), 0700); err != nil {
+				t.Fatal(err)
+			}
+			err := recovered.ResumeDeployment(context.Background(), "ENG-1", "q1", sha, "confirm-passed", "operator", "checked installed version", false)
+			if tc.accepted {
+				if err != nil {
+					t.Fatalf("confirm-passed rejected binary-identical driver: %v", err)
+				}
+				if lastState(f) != "passed" {
+					t.Fatalf("confirm-passed state = %s, want passed", lastState(f))
+				}
+			} else {
+				if !errors.Is(err, errDeploymentProposal) {
+					t.Fatalf("confirm-passed err = %v, want errDeploymentProposal", err)
+				}
+				if lastState(f) != "paused" {
+					t.Fatalf("confirm-passed state = %s, want paused", lastState(f))
+				}
+			}
+		})
+
+		t.Run("landed-done/"+tc.name, func(t *testing.T) {
+			f, host := newSelfDeployFixture(t)
+			repo := f.repos[0].Path
+			files := map[string]string{"driver/README.md": "x"}
+			if tc.binary {
+				files["driver/x.go"] = "package driver\n"
+			}
+			sha := commitOnto(t, repo, f.main, files)
+			proposal := resolver.Resolution{Action: "landed-done", PR: 133, SHA: sha, Reason: "verified"}
+			runtime, tracker, ticket := landedDoneRuntime(t, proposal, "ok", nil)
+			runtime.Version = f.main
+			runtime.DriverPath = host.driver
+			runtime.Run = host.run
+			runtime.Clients[repo] = tracker
+			runtime.Repositories[repo] = runtime.Repositories[ticket.Repo]
+			ticket.Repo = repo
+			if err := runtime.applyResolution(context.Background(), ticket); err != nil {
+				t.Fatal(err)
+			}
+			if tc.accepted {
+				if tracker.issue.State.Name != "Done" {
+					t.Fatalf("landed-done state = %s, want Done (comments=%q)", tracker.issue.State.Name, tracker.bodies)
+				}
+			} else {
+				receipts := strings.Join(tracker.bodies, "\n")
+				if tracker.issue.State.Name == "Done" || !strings.Contains(receipts, "installed driver does not contain the merge SHA") {
+					t.Fatalf("landed-done accepted binary change: state=%s comments=%q", tracker.issue.State.Name, tracker.bodies)
+				}
 			}
 		})
 	}

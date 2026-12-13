@@ -474,6 +474,13 @@ func (p doctorProbe) checkVersion(ctx context.Context, state maintenance.State, 
 	if running != "" && strings.HasPrefix(factoryMain, running) {
 		return healthCheck{Status: healthOK, Reason: "运行版本与 factory origin/main 一致", Details: details}
 	}
+	if running != "" {
+		if diff, err := runGit(ctx, p.factoryRoot, doctorCommandTimeout, "diff", "--name-only", "--no-renames", "-z", running, factoryMain, "--"); err == nil {
+			if !slices.ContainsFunc(strings.Split(diff, "\x00"), scheduler.DriverBinaryInput) {
+				return healthCheck{Status: healthOK, Reason: "运行版本与 factory origin/main 之间没有 driver 二进制输入改动", Details: details}
+			}
+		}
+	}
 	reason := fmt.Sprintf("运行版本 %s 与 factory origin/main %.7s 不一致", running, factoryMain)
 	switch {
 	case stateErr == nil && state.Mode != "running":

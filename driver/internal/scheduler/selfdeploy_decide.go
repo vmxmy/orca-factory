@@ -26,6 +26,12 @@ func guardUnit(sha string) string {
 	return "orca-factory-self-deploy-guard-" + sha[:12]
 }
 
+// DriverBinaryInput reports whether a repository-relative path can affect the
+// compiled driver binary.
+func DriverBinaryInput(path string) bool {
+	return strings.HasPrefix(path, "driver/") && !strings.HasSuffix(path, ".md") && !strings.HasSuffix(path, "_test.go")
+}
+
 // decideSelfDeployCooldown parses an idle-timeout marker ("<RFC3339Nano> <count>")
 // and returns the next round number plus any remaining cooldown duration.
 func decideSelfDeployCooldown(raw string, now time.Time, retryWindow time.Duration) (round int, remaining time.Duration, err error) {

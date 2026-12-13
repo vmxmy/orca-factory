@@ -339,8 +339,8 @@ type doctorFixture struct {
 	now                              time.Time
 }
 
-// newDoctorFixture builds a factory checkout whose origin/main is one commit
-// past previous, both committed two hours ago, a gh stand-in on PATH, and an empty driver state root.
+// newDoctorFixture builds a factory checkout whose origin/main is one driver
+// binary-input commit past previous, both committed two hours ago, a gh stand-in on PATH, and an empty driver state root.
 func newDoctorFixture(t *testing.T) doctorFixture {
 	t.Helper()
 	root := t.TempDir()
@@ -351,7 +351,9 @@ func newDoctorFixture(t *testing.T) doctorFixture {
 	t.Setenv("GIT_COMMITTER_DATE", now.Add(-2*time.Hour).Format(time.RFC3339))
 	gitIn(t, factory, "commit", "--quiet", "--allow-empty", "-m", "previous")
 	previous := gitIn(t, factory, "rev-parse", "--short", "HEAD")
-	gitIn(t, factory, "commit", "--quiet", "--allow-empty", "-m", "current")
+	writeDoctorFile(t, filepath.Join(factory, "driver/main.go"), "package main\n", 0o600)
+	gitIn(t, factory, "add", "driver/main.go")
+	gitIn(t, factory, "commit", "--quiet", "-m", "current")
 	gitIn(t, factory, "push", "--quiet", "origin", "HEAD:main")
 	gitIn(t, factory, "fetch", "--quiet", "origin")
 	current := gitIn(t, factory, "rev-parse", "--short", "HEAD")
@@ -2355,5 +2357,35 @@ func TestDoctorReportsInvalidProfiles(t *testing.T) {
 	missing := runDoctorProbe(t, f.probe(t, doctorServiceTools, doctorFakeLedger{}))
 	if missing.statuses["profiles"] != "ok" {
 		t.Fatalf("missing profiles status = %q, want ok\n%s", missing.statuses["profiles"], missing.out)
+	}
+}
+
+func TestDriverDoctorVersionIgnoresNonBinaryCommits(t *testing.T) {
+	f := newDoctorFixture(t)
+	f.logLine(t, "scheduler.log", f.now.Add(-time.Hour), `"msg":"command started","component":"scheduler","event":"start","version":"`+f.current+`"`)
+
+	writeDoctorFile(t, filepath.Join(f.factory, "driver/README.md"), "docs\n", 0o600)
+	writeDoctorFile(t, filepath.Join(f.factory, "driver/internal/x_test.go"), "package internal\n", 0o600)
+	writeDoctorFile(t, filepath.Join(f.factory, "core/roles/intake.md"), "role\n", 0o600)
+	gitIn(t, f.factory, "add", "-A")
+	gitIn(t, f.factory, "commit", "--quiet", "-m", "non-binary")
+	gitIn(t, f.factory, "push", "--quiet", "origin", "HEAD:main")
+	gitIn(t, f.factory, "fetch", "--quiet", "origin")
+
+	probe := f.probe(t, nil, doctorFakeLedger{})
+	got := probe.checkVersion(context.Background(), maintenance.State{Mode: "running"}, nil)
+	if got.Status != healthOK {
+		t.Fatalf("version check after non-binary commit = %+v, want ok", got)
+	}
+
+	writeDoctorFile(t, filepath.Join(f.factory, "driver/internal/x.go"), "package internal\n", 0o600)
+	gitIn(t, f.factory, "add", "-A")
+	gitIn(t, f.factory, "commit", "--quiet", "-m", "binary")
+	gitIn(t, f.factory, "push", "--quiet", "origin", "HEAD:main")
+	gitIn(t, f.factory, "fetch", "--quiet", "origin")
+
+	got = probe.checkVersion(context.Background(), maintenance.State{Mode: "running"}, nil)
+	if got.Status != healthFail {
+		t.Fatalf("version check after binary commit = %+v, want fail", got)
 	}
 }
