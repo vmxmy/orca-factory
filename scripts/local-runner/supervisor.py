@@ -38,7 +38,7 @@ def container_args(image, name, owner):
         raise ValueError("an immutable local image ID is required")
     return [DOCKER, "run", "--rm", "--init", "-i", "--name", name,
             "--user", "1001:123", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
-            "--cpus", "4", "--memory", "8g", "--memory-swap", "8g", "--pids-limit", "512", "--oom-score-adj", "500",
+            "--cpus", "8", "--memory", "8g", "--memory-swap", "8g", "--pids-limit", "512", "--oom-score-adj", "500",
             "--network", "bridge", "--log-driver", "none",
             "--tmpfs", "/tmp:rw,nosuid,nodev,exec,size=1g,uid=1001,gid=123",
             "--tmpfs", "/home/runner/_work:rw,nosuid,nodev,exec,size=6g,uid=1001,gid=123",
