@@ -93,9 +93,9 @@ const (
 	// correction without charging a correction or escalating the tier.
 	EvWorkerScopeExtended Event = "workerScopeExtended"
 
-	// EvCorrectionStalled is the coordinator's verdict that the FAIL history
-	// repeats without progress. It needs stallMinCorrections charged failures to
-	// compare; an earlier verdict counts as a session without a correction.
+	// EvCorrectionStalled is the coordinator's verdict that another worker
+	// dispatch will not make progress, including repeated failures and brief
+	// interpretation disputes.
 	EvCorrectionStalled Event = "correctionStalled"
 
 	// EvWorkerOverrun is a live worker that reached the dispatch run limit
@@ -103,8 +103,6 @@ const (
 	// judge it; neither budget is charged.
 	EvWorkerOverrun Event = "workerOverrun"
 )
-
-const stallMinCorrections = 2
 
 type Limits struct{ Corrections, Infra, ExecFailures int }
 
@@ -327,12 +325,8 @@ func Step(in State, ev Event, lim Limits) (State, []Effect, error) {
 		if s.Phase != PhaseCorrection {
 			return reject("不在写 correction")
 		}
-		if ev == EvCorrectionStalled && s.Corrections >= stallMinCorrections {
+		if ev == EvCorrectionStalled {
 			toResolver("correction stalled: no progress across failures", true)
-			break
-		}
-		if ev != EvSessionOK {
-			infra("coordinator session produced no correction.md")
 			break
 		}
 		s.Phase, s.WorkerResult = PhaseWorker, false

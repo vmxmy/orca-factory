@@ -87,9 +87,8 @@ func TestBoardColumnPerPhase(t *testing.T) {
 	}
 }
 
-// A stall verdict needs two charged failures to compare; an earlier verdict
-// is an unusable coordinator session, not a handoff.
-func TestCorrectionStalledNeedsTwoFailures(t *testing.T) {
+// A stall verdict hands off to the resolver from the first correction.
+func TestCorrectionStalledHandsOffFromFirstCorrection(t *testing.T) {
 	run := func(events ...Event) State {
 		t.Helper()
 		state := Initial()
@@ -103,7 +102,7 @@ func TestCorrectionStalledNeedsTwoFailures(t *testing.T) {
 		return state
 	}
 	early := run(EvClaim, EvWorkerFail, EvCorrectionStalled)
-	if early.Phase != PhaseCorrection || early.Owner != OwnerExecutor || early.Corrections != 1 || early.Infra != 1 {
+	if early.Phase != PhaseResolver || early.Owner != OwnerResolver || early.Corrections != 1 || early.Infra != 0 || early.HumanReason != "correction stalled: no progress across failures" {
 		t.Fatalf("early verdict: %+v", early)
 	}
 	late := run(EvClaim, EvWorkerFail, EvSessionOK, EvWorkerFail, EvCorrectionStalled)

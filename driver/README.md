@@ -165,7 +165,7 @@ worker 需要修改 SCOPE 外文件时，在 `worker_done --outcome failed` 的�
 自动批准先写审计评论，每个文件一行 `自动扩 SCOPE：<路径>，依据：<类别>`，再更新票面 SCOPE、当前简报和 gate spec。票面 SCOPE 已包含这些路径时，不再写评论和票面。评论成功但写票面失败后重试，会再写一条相同审计评论。任一读写失败都会停止本次执行，不派 correction。自动模式（`AutoApproveWorkerScope`）批准后通过 `workerScopeExtended` 进入 correction，不计 correction、不升档、不开 correction 会话，执行器代写一段固定说明作为本轮 correction 文本后按原档位重派 worker，次数受每票自动批准上限约束。`AGENT_WORKER_AUTO_SCOPE` 旧开关批准后按 `workerFail` 进入 correction，仍消耗一次 correction，不消耗 infra，受 correction 总次数限制。后续 gate、审查、CI 和 SCOPE 校验照常执行，凭据、生产 DDL 与数据不在自动批准范围内。
 
 
-correction coordinator 判定打回停滞时也不再派 worker。它读「历史 FAIL 摘要」，同一失败反复出现、写不出新做法时，在 correction 文件首行写 `STALLED: <理由>`。执行器读第一个非空行，在第 2 次及以后的 correction 读到这一行时写 `correctionStalled` 转移，把票交给处置 Agent，账本证据带 `停滞判断: <理由>`，correction 次数不再增加。第 1 次 correction 写出的 STALLED 按没有 correction 计一次基础设施预算。这个判断只能提前转处置，不重派、不放行。
+correction coordinator 判定打回停滞或口径分歧时也不再派 worker。它读「历史 FAIL 摘要」，同一失败反复出现、写不出新做法，或判红只差裁定票面口径（理由以 `口径：` 开头）时，在 correction 文件首行写 `STALLED: <理由>`。执行器读第一个非空行，在任一次 correction 读到这一行时都写 `correctionStalled` 转移，把票交给处置 Agent，账本证据带 `停滞判断: <理由>`，correction 次数不再增加。这个判断只能提前转处置，不重派、不放行。
 
 worker 可通过仓库 `scripts/agent-gates/agent-graph.env` 中的 `AGENT_WORKER_SKILLS` 配置开工前加载的技能，例如 `AGENT_WORKER_SKILLS=tdd,pkg:review_2-A`。值是逗号分隔的非空技能名，每个名字只允许 ASCII 字母、数字、连字符、下划线和冒号，不允许空格或空项。缺省或显式空值不插入任何内容，仓库不默认开启；仓库未赋值时沿用执行器进程环境，仓库赋值优先。非法值让执行器启动失败，错误包含键名和非法值，driver 不检查技能是否存在。
 
