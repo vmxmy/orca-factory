@@ -1242,9 +1242,9 @@ func TestSelfDeploySkipsInstallWithoutBinaryChange(t *testing.T) {
 		{
 			name: "docs and roles",
 			files: map[string]string{
-				"driver/README.md":                        "docs\n",
-				"driver/testdata/x.md":                    "testdata doc\n",
-				"core/roles/intake.md":                    "role\n",
+				"driver/README.md":                         "docs\n",
+				"driver/testdata/x.md":                     "testdata doc\n",
+				"core/roles/intake.md":                     "role\n",
 				"scripts/local-runner/maintenance/OF-1.md": "note\n",
 			},
 			wantSkip: true,
