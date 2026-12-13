@@ -558,6 +558,78 @@ func TestSelfDeployWaitsForLockAndIdle(t *testing.T) {
 	})
 }
 
+func TestSelfDeployInstallsWithLiveSessions(t *testing.T) {
+	wantRestart := []string{"--user", "--no-block", "restart", "orca-factory-feishu-gateway", "orca-factory-driver"}
+	for _, smokeFails := range []bool{false, true} {
+		t.Run(fmt.Sprintf("smokeFails=%t", smokeFails), func(t *testing.T) {
+			f, h := newSelfDeployFixture(t)
+			var restarts [][]string
+			f.runtime.Run = func(ctx context.Context, s runx.Spec) ([]byte, error) {
+				if s.Path == "systemctl" && slices.Contains(s.Args, "restart") {
+					restarts = append(restarts, slices.Clone(s.Args))
+				}
+				return h.run(ctx, s)
+			}
+			releaseSession, err := maintenance.Session()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(releaseSession)
+			releaseWrite, err := maintenance.Write()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if releaseWrite != nil {
+					releaseWrite()
+				}
+			})
+			_ = serveAs(f, h, "old")
+			if h.builds != 0 || lastState(f) != "pending" || maintenanceMode(t) != "draining" || !markerExists(f, selfSHA, "idle-wait") {
+				t.Fatalf("write did not hold install: builds=%d state=%s mode=%s idle-wait=%t", h.builds, lastState(f), maintenanceMode(t), markerExists(f, selfSHA, "idle-wait"))
+			}
+			releaseWrite()
+			releaseWrite = nil
+			firstServe(t, f, h)
+			if h.builds != 1 || h.restarts != 1 || installed(t, h.driver) != selfSHA || lastState(f) != "deploy-intent" {
+				t.Fatalf("install with live session: builds=%d restarts=%d installed=%q state=%s", h.builds, h.restarts, installed(t, h.driver), lastState(f))
+			}
+			if !smokeFails {
+				if err := serveAs(f, h, selfSHA); err != nil {
+					t.Fatal(err)
+				}
+				if lastState(f) != "passed" || f.tracker.issue.State.Name != "Done" || maintenanceMode(t) != "running" {
+					t.Fatalf("passed with live session: state=%s ticket=%s mode=%s", lastState(f), f.tracker.issue.State.Name, maintenanceMode(t))
+				}
+			} else {
+				h.smokeOut, h.smokeErr = nil, errors.New("driver.toml does not load")
+				if err := serveAs(f, h, selfSHA); err == nil {
+					t.Fatal("failed smoke completed the deployment")
+				}
+				_ = serveAs(f, h, "old")
+				if installed(t, h.driver) != "old" || h.restarts != 2 || lastState(f) != "paused" || maintenanceMode(t) != "running" {
+					t.Fatalf("rollback with live session: installed=%q restarts=%d state=%s mode=%s", installed(t, h.driver), h.restarts, lastState(f), maintenanceMode(t))
+				}
+			}
+			status, err := maintenance.Status()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !status.SessionsActive {
+				t.Fatal("live session did not stay active")
+			}
+			if len(restarts) != h.restarts {
+				t.Fatalf("recorded restarts=%d, want %d: %v", len(restarts), h.restarts, restarts)
+			}
+			for i, args := range restarts {
+				if !slices.Equal(args, wantRestart) {
+					t.Fatalf("restart %d args=%v, want %v", i, args, wantRestart)
+				}
+			}
+		})
+	}
+}
+
 func TestSelfDeployIdleTimeoutRetries(t *testing.T) {
 	for _, recovery := range []bool{false, true} {
 		t.Run(fmt.Sprintf("recovery=%t", recovery), func(t *testing.T) {
@@ -573,7 +645,7 @@ func TestSelfDeployIdleTimeoutRetries(t *testing.T) {
 			builds := h.builds
 			now := time.Now()
 			f.runtime.Now = func() time.Time { return now }
-			release, err := maintenance.Session()
+			release, err := maintenance.Write()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -591,19 +663,19 @@ func TestSelfDeployIdleTimeoutRetries(t *testing.T) {
 			now = now.Add(selfDeployIdleWait - selfDeployIdleReport)
 			_ = serveAs(f, h, "old")
 			if h.builds != builds || installed(t, h.driver) != "old" || lastState(f) != "pending" || maintenanceMode(t) != "running" || markerExists(f, selfSHA, "idle-wait") {
-				t.Fatalf("deployed with an active session: builds=%d state=%s mode=%s", h.builds, lastState(f), maintenanceMode(t))
+				t.Fatalf("deployed with an admitted write: builds=%d state=%s mode=%s", h.builds, lastState(f), maintenanceMode(t))
 			}
-			if markerExists(f, selfSHA, "drained") || !strings.Contains(strings.Join(f.tracker.bodies, "\n"), "等待会话空闲超时，已等待 ") {
+			if markerExists(f, selfSHA, "drained") || !strings.Contains(strings.Join(f.tracker.bodies, "\n"), "等待写入空闲超时，已等待 ") {
 				t.Fatal("timeout did not release its drain or report the elapsed idle wait")
 			}
 			if !markerExists(f, selfSHA, "idle-timeout") {
 				t.Error("timeout did not persist the idle-timeout marker")
 			}
 			timeoutReceipt := slices.IndexFunc(f.tracker.bodies, func(body string) bool {
-				return strings.Contains(body, "等待会话空闲超时，已等待 ")
+				return strings.Contains(body, "等待写入空闲超时，已等待 ")
 			})
 			if !slices.ContainsFunc(f.tracker.bodies[:timeoutReceipt], func(body string) bool {
-				return strings.Contains(body, "等待会话空闲，已等待 ") && !strings.Contains(body, "等待会话空闲，已等待 0s")
+				return strings.Contains(body, "等待写入空闲，已等待 ") && !strings.Contains(body, "等待写入空闲，已等待 0s")
 			}) {
 				t.Error("no nonzero elapsed idle wait receipt before timeout")
 			}
@@ -617,18 +689,18 @@ func TestSelfDeployIdleTimeoutRetries(t *testing.T) {
 				t.Fatalf("second idle timeout: builds=%d state=%s mode=%s drained=%t", h.builds, lastState(f), maintenanceMode(t), markerExists(f, selfSHA, "drained"))
 			}
 			if !slices.ContainsFunc(f.tracker.bodies[n:], func(body string) bool {
-				return strings.Contains(body, "等待会话空闲，已等待 ")
+				return strings.Contains(body, "等待写入空闲，已等待 ")
 			}) {
 				t.Error("second idle wait did not write a new progress receipt")
 			}
 			if !slices.ContainsFunc(f.tracker.bodies[n:], func(body string) bool {
-				return strings.Contains(body, "等待会话空闲超时，已等待 ")
+				return strings.Contains(body, "等待写入空闲超时，已等待 ")
 			}) {
 				t.Error("second idle wait did not write a new timeout receipt")
 			}
 			var lastWaitReceipt string
 			for _, body := range f.tracker.bodies {
-				if strings.Contains(body, "等待会话空闲") {
+				if strings.Contains(body, "等待写入空闲") {
 					lastWaitReceipt = body
 				}
 			}
@@ -706,7 +778,7 @@ func TestSelfDeployKeepsOperatorFreezeDuringIdleWait(t *testing.T) {
 	f, h := newSelfDeployFixture(t)
 	now := time.Now()
 	f.runtime.Now = func() time.Time { return now }
-	release, err := maintenance.Session()
+	release, err := maintenance.Write()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -829,7 +901,7 @@ func TestSelfDeployIdleWaitDoesNotBlockOtherRepositories(t *testing.T) {
 	f.runtime.Repositories[repo.Path] = repo
 	store := &mergeTickets{rows: []*mergeIssues{f.tracker, b}}
 	f.runtime.Clients[f.repos[0].Path], f.runtime.Clients[repo.Path] = store, store
-	release, err := maintenance.Session()
+	release, err := maintenance.Write()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -855,7 +927,7 @@ func TestSelfDeployIdleWaitDoesNotBlockOtherRepositories(t *testing.T) {
 		if blocked != nil {
 			t.Fatalf("round %d blocked on the idle wait: %v", round, err)
 		}
-		if err == nil || !strings.Contains(err.Error(), "等待会话空闲，已等待 ") {
+		if err == nil || !strings.Contains(err.Error(), "等待写入空闲，已等待 ") {
 			t.Fatalf("round %d did not report the idle wait: %v", round, err)
 		}
 		refused := false
@@ -1095,7 +1167,7 @@ func TestSelfDeployDrainEndsWhenTicketUnread(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			release, err := maintenance.Session()
+			release, err := maintenance.Write()
 			if err != nil {
 				t.Fatal(err)
 			}

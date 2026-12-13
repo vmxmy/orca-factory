@@ -41,7 +41,7 @@ const (
 // Variables so tests can shorten the idle wait, retry and report intervals.
 var selfDeployIdleWait, selfDeployIdleRetry, selfDeployIdleReport = time.Hour, 15 * time.Minute, 10 * time.Minute
 
-var errSelfDeployIdleTimeout = errors.New("等待会话空闲超时")
+var errSelfDeployIdleTimeout = errors.New("等待写入空闲超时")
 
 var errSelfDeployFrozen = errors.New("维护模式为 frozen，暂不部署")
 
@@ -50,8 +50,8 @@ var errSelfDeployFrozen = errors.New("维护模式为 frozen，暂不部署")
 var selfDeployMaintenanceRead = maintenance.Read
 
 // errSelfDeployIdleWaiting ends this repository's deployment step for the
-// tick while sessions remain; the next tick checks again.
-var errSelfDeployIdleWaiting = errors.New("等待会话空闲")
+// tick while admitted writes remain; the next tick checks again.
+var errSelfDeployIdleWaiting = errors.New("等待写入空闲")
 
 // One restart command queues both jobs; systemd does not order them.
 // Restarting the driver unit stops this serve.
@@ -215,7 +215,7 @@ func (r *Runtime) deploySelf(ctx context.Context, t Ticket, p *merge.Progress) e
 	}
 	if err == nil {
 		err = r.awaitIdle(idleWait, now, func(elapsed time.Duration) {
-			d.Reason = fmt.Sprintf("等待会话空闲，已等待 %s（第 %d 轮）", elapsed, round)
+			d.Reason = fmt.Sprintf("等待写入空闲，已等待 %s（第 %d 轮）", elapsed, round)
 			if err := r.deploymentReceipt(ctx, t, p); err != nil {
 				runx.LoggerFrom(ctx).Warn("self deployment idle progress receipt failed", "err", err)
 			}
@@ -466,10 +466,11 @@ func (r *Runtime) installSelf(ctx context.Context, repo, sha string) (replaced b
 	return true, r.restartServices(ctx)
 }
 
-// awaitIdle checks once whether no executor, resolver or admitted write
-// remains, as deploy.sh does. Measured from the idle-wait marker, it reports
-// elapsed time at selfDeployIdleReport intervals and times out after
-// selfDeployIdleWait; otherwise it returns errSelfDeployIdleWaiting.
+// awaitIdle checks once whether no admitted write remains; unlike manual
+// deploy.sh, it does not wait for executor or resolver sessions. Measured from
+// the idle-wait marker, it reports elapsed time at selfDeployIdleReport
+// intervals and times out after selfDeployIdleWait; otherwise it returns
+// errSelfDeployIdleWaiting.
 func (r *Runtime) awaitIdle(marker string, now time.Time, report func(elapsed time.Duration)) error {
 	data, err := os.ReadFile(marker)
 	if err != nil {
@@ -479,7 +480,7 @@ func (r *Runtime) awaitIdle(marker string, now time.Time, report func(elapsed ti
 	if err != nil {
 		return err
 	}
-	decision, err := decideSelfDeployIdleWait(string(data), state.WritersActive, state.SessionsActive, now, selfDeployIdleReport, selfDeployIdleWait)
+	decision, err := decideSelfDeployIdleWait(string(data), state.WritersActive, now, selfDeployIdleReport, selfDeployIdleWait)
 	if err != nil {
 		return err
 	}
