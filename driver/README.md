@@ -67,7 +67,7 @@ GitHub 客户端读取 rate-limit 响应头，只供看板与 status 观测额�
 
 飞书 `Create` 在行为追踪校验后，读取同仓库未完成票的 SCOPE。新票与已有票的 SCOPE 重叠且未在 `blockers` 或 `related` 中声明该票时，拒绝创建并列出冲突票号、UUID 和双方 SCOPE 项。Done、Canceled 和 Duplicate 的票不参与比较；其他仓库的票不参与比较。
 
-字面路径与 glob 使用 gate 的匹配规则，`*` 可跨目录；两个 glob 按固定前缀目录保守判断，目录相同或一方包含另一方时视为重叠。发生冲突时，按实际关系把冲突票 UUID 加入 `blockers` 或 `related`，并显式提交两份完整数组；确认需求重复则不建票。系统不自动添加关系，也不补扫已有票。此校验不受调度器的 `AGENT_SCOPE_AVOID` 或 `AGENT_SCOPE_SHARED` 设置影响。
+字面路径与 glob 使用 gate 的匹配规则，`*` 可跨目录；两个 glob 按固定前缀目录保守判断，目录相同或一方包含另一方时视为重叠。发生冲突时，按 `scripts/agent-gates/roles/intake.md` 的「依赖选法」把冲突票 UUID 加入 `blockers` 或 `related`：新票用到冲突票的交付物（接口、数据结构、迁移或上线后的行为）时加入 `blockers`，只改到同一批文件时加入 `related`。两份完整数组都要显式提交；确认需求重复则不建票。系统不自动添加关系，也不补扫已有票。此校验不受调度器的 `AGENT_SCOPE_AVOID` 或 `AGENT_SCOPE_SHARED` 设置影响。
 
 ### 可选群通知
 
