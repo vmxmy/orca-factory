@@ -1,10 +1,13 @@
 package executor
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -299,6 +302,239 @@ func TestReviewerTimeoutFollowsAgent(t *testing.T) {
 			}
 			if len(timeouts) != 1 || timeouts[0] != tc.want {
 				t.Fatalf("reviewer timeouts = %v; want [%v]", timeouts, tc.want)
+			}
+		})
+	}
+}
+
+func TestReviewerSkipsArgvPromptCandidateOverLimit(t *testing.T) {
+	limit, err := os.ReadFile("../../testdata/recorded/claude-model-limit.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentcli.Configure(map[string]agentcli.Profile{
+		"inline": {Binary: "inline", ReviewArgs: []string{"--print={prompt}", "--model", "{model}"}},
+	})
+	t.Cleanup(func() { agentcli.Configure(nil) })
+
+	inline := modelhealth.Ref{Agent: "inline", Model: "m", Effort: "high"}
+	claude := modelhealth.Ref{Agent: "claude", Model: "claude-opus-5-5", Effort: "high"}
+	codex := modelhealth.Ref{Agent: "codex", Model: "gpt-6-astra", Effort: "high"}
+	cmdFor := func(ref modelhealth.Ref) string {
+		cmd, err := config.GenerateReviewerCommand(ref.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cmd
+	}
+	inlineCmd := cmdFor(inline)
+	claudeCmd := cmdFor(claude)
+	codexCmd := cmdFor(codex)
+	one := 1.0
+
+	for _, tc := range []struct {
+		name           string
+		candidates     []modelhealth.Ref
+		smallTier      bool
+		cooled         *modelhealth.Ref
+		overLimit      bool
+		firstModelErr  bool
+		wantCmds       []string
+		wantTier       string
+		wantSkipLog    bool
+		wantLogSubstrs []string
+	}{
+		{
+			name:           "argv_over_limit_uses_next",
+			candidates:     []modelhealth.Ref{inline, claude},
+			overLimit:      true,
+			wantCmds:       []string{claudeCmd},
+			wantTier:       "default",
+			wantSkipLog:    true,
+			wantLogSubstrs: []string{"reviewer candidate skipped: prompt exceeds argv limit", "skipped=inline:", "input_bytes=", "limit=120000"},
+		},
+		{
+			name:           "small_tier_over_limit_uses_next",
+			candidates:     []modelhealth.Ref{inline, claude},
+			smallTier:      true,
+			overLimit:      true,
+			wantCmds:       []string{claudeCmd},
+			wantTier:       "small",
+			wantSkipLog:    true,
+			wantLogSubstrs: []string{"reviewer candidate skipped: prompt exceeds argv limit", "tier=small", "skipped=inline:", "input_bytes=", "limit=120000"},
+		},
+		{
+			name:       "argv_under_limit_runs",
+			candidates: []modelhealth.Ref{inline, claude},
+			overLimit:  false,
+			wantCmds:   []string{inlineCmd},
+			wantTier:   "default",
+		},
+		{
+			name:       "stdin_over_limit_runs",
+			candidates: []modelhealth.Ref{claude, inline},
+			overLimit:  true,
+			wantCmds:   []string{claudeCmd},
+			wantTier:   "default",
+		},
+		{
+			name:       "no_usable_stdin_candidate_keeps_current",
+			candidates: []modelhealth.Ref{inline, claude},
+			cooled:     &claude,
+			overLimit:  true,
+			wantCmds:   []string{inlineCmd},
+			wantTier:   "default",
+		},
+		{
+			name:          "model_error_retry_skips_argv_candidate",
+			candidates:    []modelhealth.Ref{codex, inline, claude},
+			overLimit:     true,
+			firstModelErr: true,
+			wantCmds:      []string{codexCmd, claudeCmd},
+			wantTier:      "default",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := t.TempDir()
+			if tc.cooled != nil {
+				registry, err := modelhealth.Open(state)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := registry.Record(modelhealth.Status{
+					Ref:       *tc.cooled,
+					State:     modelhealth.Unavailable,
+					Reason:    "usage_limit",
+					Until:     time.Now().Add(time.Hour),
+					CheckedAt: time.Now(),
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var logBuf bytes.Buffer
+			ctx := runx.WithLogger(context.Background(), slog.New(slog.NewTextHandler(&logBuf, nil)))
+
+			var launched []string
+			c := &Commands{StateRoot: state}
+			var estimate *float64
+			if tc.smallTier {
+				estimate = &one
+				c.ReviewerCommand = codexCmd
+				c.ReviewerSmallCommand = cmdFor(tc.candidates[0])
+				c.ReviewerSmallCandidates = tc.candidates
+			} else {
+				c.ReviewerCommand = cmdFor(tc.candidates[0])
+				c.ReviewerCandidates = tc.candidates
+			}
+			c.Run = func(_ context.Context, s runx.Spec) ([]byte, error) {
+				if s.Path == "git" {
+					if len(s.Args) > 0 && s.Args[0] == "diff" {
+						if tc.overLimit {
+							return bytes.Repeat([]byte("a"), 130000), nil
+						}
+						return []byte("diff"), nil
+					}
+					return nil, nil
+				}
+				if s.Path != "/bin/sh" {
+					t.Fatalf("unexpected command: %+v", s)
+				}
+				launched = append(launched, s.Args[3])
+				if tc.firstModelErr && len(launched) == 1 {
+					return limit, errors.New("exit status 1")
+				}
+				return []byte(`{"verdict":"green","step":"review"}`), nil
+			}
+			c.Run = withReviewerRole(t, c.Run)
+
+			_, tier, err := c.Review(ctx, t.TempDir(), "origin/main", "HEAD", estimate)
+			if err != nil {
+				t.Fatalf("Review() error = %v", err)
+			}
+			if tier != tc.wantTier {
+				t.Fatalf("tier = %q; want %q", tier, tc.wantTier)
+			}
+			if !slices.Equal(launched, tc.wantCmds) {
+				t.Fatalf("launched = %q; want %q", launched, tc.wantCmds)
+			}
+			logs := logBuf.String()
+			if tc.wantSkipLog {
+				for _, sub := range tc.wantLogSubstrs {
+					if !strings.Contains(logs, sub) {
+						t.Errorf("logs missing %q:\n%s", sub, logs)
+					}
+				}
+			} else if strings.Contains(logs, "reviewer candidate skipped: prompt exceeds argv limit") {
+				t.Errorf("unexpected skip log:\n%s", logs)
+			}
+		})
+	}
+}
+
+func TestReviewerArgvSkipStateRootFallback(t *testing.T) {
+	agentcli.Configure(map[string]agentcli.Profile{
+		"inline": {Binary: "inline", ReviewArgs: []string{"--print={prompt}", "--model", "{model}"}},
+	})
+	t.Cleanup(func() { agentcli.Configure(nil) })
+
+	inline := modelhealth.Ref{Agent: "inline", Model: "m", Effort: "high"}
+	claude := modelhealth.Ref{Agent: "claude", Model: "claude-opus-5-5", Effort: "high"}
+	inlineCmd, err := config.GenerateReviewerCommand(inline.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	claudeCmd, err := config.GenerateReviewerCommand(claude.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		corrupt  bool
+		wantWarn bool
+	}{
+		{"empty_state_root", false, false},
+		{"corrupt_registry_warns_and_uses_first", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := ""
+			if tc.corrupt {
+				state = t.TempDir()
+				if err := os.WriteFile(filepath.Join(state, "model-health.json"), []byte("{not-json"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var logBuf bytes.Buffer
+			ctx := runx.WithLogger(context.Background(), slog.New(slog.NewTextHandler(&logBuf, nil)))
+			var launched []string
+			c := &Commands{
+				ReviewerCommand:    inlineCmd,
+				ReviewerCandidates: []modelhealth.Ref{inline, claude},
+				StateRoot:          state,
+				Run: func(_ context.Context, s runx.Spec) ([]byte, error) {
+					if s.Path == "git" {
+						if len(s.Args) > 0 && s.Args[0] == "diff" {
+							return bytes.Repeat([]byte("a"), 130000), nil
+						}
+						return nil, nil
+					}
+					launched = append(launched, s.Args[3])
+					return []byte(`{"verdict":"green","step":"review"}`), nil
+				},
+			}
+			c.Run = withReviewerRole(t, c.Run)
+			if _, _, err := c.Review(ctx, t.TempDir(), "origin/main", "HEAD", nil); err != nil {
+				t.Fatalf("Review() error = %v", err)
+			}
+			if !slices.Equal(launched, []string{claudeCmd}) {
+				t.Fatalf("launched = %q; want [%q]", launched, claudeCmd)
+			}
+			logs := logBuf.String()
+			if !strings.Contains(logs, "reviewer candidate skipped: prompt exceeds argv limit") {
+				t.Errorf("logs missing skip line:\n%s", logs)
+			}
+			if tc.wantWarn && !strings.Contains(logs, "level=WARN") {
+				t.Errorf("logs missing WARN on corrupt registry:\n%s", logs)
 			}
 		})
 	}
