@@ -20,7 +20,7 @@ func (r *Runtime) mergeDecision(ctx context.Context, t Ticket, main string, resu
 	if t.Progress != nil && t.Progress.QueueID == h.QueueID {
 		mergechannel.RetainMergeProgress(&p, t.Progress)
 	}
-	human := result.Status == merge.Human || p.Corrections > machine.DefaultLimits.Corrections
+	human := result.Status == merge.Human || (result.Status != merge.Waiting && p.Corrections > machine.DefaultLimits.Corrections)
 	review := result.Status == merge.Review && !human
 	// Lane 3 never reaches a resolver: automerge authorization excludes it, so
 	// the ticket transfers straight to a human instead of Agent处置.

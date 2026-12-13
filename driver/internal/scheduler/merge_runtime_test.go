@@ -1127,3 +1127,56 @@ func TestMergeFixtureSpacesGitHubWritesOnInjectedClock(t *testing.T) {
 		t.Fatalf("squash PUTs = %d, injected sleeps = %v", f.puts, sleeps)
 	}
 }
+
+func TestMergeWaitingOverCorrectionBudgetStaysInQueue(t *testing.T) {
+	f := newMergeFixture(t)
+	f.tracker.labels = true
+	overBudget := machine.DefaultLimits.Corrections + 1
+	rewriteHandoff(t, f, func(h map[string]any) {
+		h["corrections"] = overBudget
+	})
+	f.checksBody = fmt.Sprintf(`{"total_count":1,"check_runs":[{"id":1,"name":"ci","status":"in_progress","head_sha":%q}]}`, f.head)
+
+	s := &Scheduler{Config: f.config, Repositories: f.repos, Backend: f.runtime}
+	err := s.Tick(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "head CI or mergeability not ready") {
+		t.Fatalf("first tick err = %v, want head CI or mergeability not ready", err)
+	}
+	if f.puts != 0 {
+		t.Fatalf("merged while CI in progress: puts=%d", f.puts)
+	}
+	joined := strings.Join(f.tracker.bodies, "\n")
+	if strings.Contains(joined, "Agent处置:") || strings.Contains(joined, "归属: 处置Agent") {
+		t.Fatalf("waiting handoff over correction budget escalated to resolver: %v", f.tracker.bodies)
+	}
+	if slices.ContainsFunc(f.tracker.issue.Labels.Nodes, func(l task.NamedID) bool { return l.Name == "auto-failed" }) {
+		t.Fatalf("waiting handoff over correction budget labeled auto-failed: %+v", f.tracker.issue.Labels.Nodes)
+	}
+	if len(f.tracker.bodies) == 0 {
+		t.Fatal("expected merge-progress-v1 comment on waiting tick")
+	}
+	var progress merge.Progress
+	var found bool
+	for _, line := range strings.Split(f.tracker.bodies[len(f.tracker.bodies)-1], "\n") {
+		if strings.HasPrefix(line, merge.ProgressPrefix) {
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(line, merge.ProgressPrefix)), &progress); err != nil {
+				t.Fatal(err)
+			}
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("last comment missing merge-progress-v1: %q", f.tracker.bodies[len(f.tracker.bodies)-1])
+	}
+	if progress.Phase != "waiting" || progress.Corrections != overBudget || progress.Reason != "head CI or mergeability not ready" {
+		t.Fatalf("waiting progress = %+v, want phase=waiting corrections=%d reason=%q", progress, overBudget, "head CI or mergeability not ready")
+	}
+
+	f.checksBody = ""
+	if err := s.Tick(context.Background()); err != nil {
+		t.Fatalf("second tick err = %v", err)
+	}
+	if f.puts != 1 || f.tracker.issue.State.Name != "Done" {
+		t.Fatalf("second tick did not complete merge: puts=%d state=%s", f.puts, f.tracker.issue.State.Name)
+	}
+}
