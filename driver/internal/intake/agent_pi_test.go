@@ -18,7 +18,11 @@ import (
 // respawned process must restore it, and session lifecycle is logged for
 // assertions.
 const fakePiScript = `#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, time
+
+start_delay_ms = int(os.environ.get("ANTHROPIC_FAKE_PI_START_DELAY_MS", "0") or "0")
+if start_delay_ms > 0:
+    time.sleep(start_delay_ms / 1000.0)
 
 log_path = os.environ.get("ANTHROPIC_FAKE_PI_LOG", "")
 mode = os.environ.get("ANTHROPIC_FAKE_PI_MODE", "ok")
@@ -97,7 +101,6 @@ for raw in sys.stdin:
         if mode == "stall":
             init_replies += 1
             if init_replies >= 2:
-                import time
                 time.sleep(3600)
     else:
         rec = {"type": "response", "command": typ, "success": False, "error": "unknown command"}
@@ -111,6 +114,8 @@ type fakePiLog struct {
 	Argv    []string `json:"argv"`
 	Message string   `json:"message"`
 }
+
+const defaultPiTestTimeout = 5 * time.Second
 
 func piTestRunner(t *testing.T, mode string) (*Runner, string) {
 	t.Helper()
@@ -132,7 +137,7 @@ func piTestRunner(t *testing.T, mode string) (*Runner, string) {
 		Repo:         root,
 		Checkout:     checkout,
 		Bwrap:        standInBwrap(t),
-		Timeout:      5 * time.Second,
+		Timeout:      defaultPiTestTimeout,
 	}
 	return runner, logPath
 }
@@ -144,6 +149,17 @@ func startPiRunner(t *testing.T, runner *Runner) {
 	t.Helper()
 	runner.Start()
 	t.Cleanup(runner.Stop)
+}
+
+// warmPiProc starts the session's resident pi process under runner's default
+// timeout so a shortened timeout covers only the prompt turn under test.
+func warmPiProc(t *testing.T, runner *Runner, session string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), runner.Timeout)
+	defer cancel()
+	if _, err := runner.piProc(ctx, session); err != nil {
+		t.Fatalf("warm pi proc %q: %v", session, err)
+	}
 }
 
 func readFakePiLog(t *testing.T, path string) []fakePiLog {
@@ -231,6 +247,7 @@ func TestPiTurnTimeoutAborts(t *testing.T) {
 	runner, logPath := piTestRunner(t, "hang")
 	runner.PiAbortGrace = 50 * time.Millisecond
 	startPiRunner(t, runner)
+	warmPiProc(t, runner, "s-timeout")
 	runner.Timeout = 300 * time.Millisecond
 	start := time.Now()
 	_, err := runner.Turn(context.Background(), Turn{Session: "s-timeout", Resume: true, Prompt: "hang"})
@@ -284,11 +301,13 @@ func TestPiTurnTimeoutKillsUnresponsiveProc(t *testing.T) {
 	runner, logPath := piTestRunner(t, "abort-stuck")
 	runner.PiAbortGrace = 50 * time.Millisecond
 	startPiRunner(t, runner)
+	warmPiProc(t, runner, "s-kill")
 	runner.Timeout = 300 * time.Millisecond
 	if _, err := runner.Turn(context.Background(), Turn{Session: "s-kill", Resume: true, Prompt: "hang"}); err == nil {
 		t.Fatal("turn must fail when the agent never settles")
 	}
 	t.Setenv("ANTHROPIC_FAKE_PI_MODE", "ok")
+	runner.Timeout = defaultPiTestTimeout
 	if got, err := runner.Turn(context.Background(), Turn{Session: "s-kill", Resume: true, Prompt: "back"}); err != nil || got != "recalled:hang" {
 		t.Fatalf("respawn turn = %q, %v", got, err)
 	}
@@ -733,6 +752,7 @@ func TestPiSandboxArgsCarriesRolePromptAndConfig(t *testing.T) {
 func TestPiTurnWriteBlockedByPeerTimesOut(t *testing.T) {
 	runner, logPath := piTestRunner(t, "stall")
 	startPiRunner(t, runner)
+	warmPiProc(t, runner, "s-blocked")
 	runner.Timeout = 300 * time.Millisecond
 	big := strings.Repeat("x", 128<<10)
 	done := make(chan error, 1)
@@ -759,11 +779,13 @@ func TestPiTurnDropsProcWhenSettledNeverArrives(t *testing.T) {
 	runner, logPath := piTestRunner(t, "abort-no-settled")
 	runner.PiAbortGrace = 50 * time.Millisecond
 	startPiRunner(t, runner)
+	warmPiProc(t, runner, "s-noset")
 	runner.Timeout = 300 * time.Millisecond
 	if _, err := runner.Turn(context.Background(), Turn{Session: "s-noset", Resume: true, Prompt: "hang"}); err == nil {
 		t.Fatal("turn must fail when the agent never settles")
 	}
 	t.Setenv("ANTHROPIC_FAKE_PI_MODE", "ok")
+	runner.Timeout = defaultPiTestTimeout
 	if got, err := runner.Turn(context.Background(), Turn{Session: "s-noset", Resume: true, Prompt: "back"}); err != nil || got != "recalled:hang" {
 		t.Fatalf("respawn turn = %q, %v", got, err)
 	}
@@ -806,10 +828,12 @@ func TestPiCleanupRejectsMissingSettled(t *testing.T) {
 func TestPiTurnAfterLateSettledAbortStaysClean(t *testing.T) {
 	runner, logPath := piTestRunner(t, "late-settled")
 	startPiRunner(t, runner)
+	warmPiProc(t, runner, "s-late")
 	runner.Timeout = 300 * time.Millisecond
 	if _, err := runner.Turn(context.Background(), Turn{Session: "s-late", Resume: true, Prompt: "hang"}); err == nil {
 		t.Fatal("turn must fail when the agent never settles")
 	}
+	runner.Timeout = defaultPiTestTimeout
 	if got, err := runner.Turn(context.Background(), Turn{Session: "s-late", Resume: true, Prompt: "two"}); err != nil || got != "echo:two" {
 		t.Fatalf("next turn = %q, %v", got, err)
 	}
@@ -835,5 +859,27 @@ func TestPiJanitorReclaimsIdleProcs(t *testing.T) {
 	events := readFakePiLog(t, logPath)
 	if n := countSpawns(events); n != 2 {
 		t.Fatalf("spawns=%d, want 2 after idle reclamation: %v", n, events)
+	}
+}
+
+// Verify all timeout tests stay green when pi takes longer to start than the
+// 300ms turn deadline: the short deadline must cover only the timed-out turn,
+// never process startup or a healthy respawn turn.
+func TestPiTurnTimeoutsSurviveSlowPiStart(t *testing.T) {
+	cases := []struct {
+		name string
+		fn   func(*testing.T)
+	}{
+		{"TimeoutAborts", TestPiTurnTimeoutAborts},
+		{"TimeoutKillsUnresponsiveProc", TestPiTurnTimeoutKillsUnresponsiveProc},
+		{"WriteBlockedByPeerTimesOut", TestPiTurnWriteBlockedByPeerTimesOut},
+		{"DropsProcWhenSettledNeverArrives", TestPiTurnDropsProcWhenSettledNeverArrives},
+		{"AfterLateSettledAbortStaysClean", TestPiTurnAfterLateSettledAbortStaysClean},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ANTHROPIC_FAKE_PI_START_DELAY_MS", "600")
+			tc.fn(t)
+		})
 	}
 }
