@@ -30,14 +30,14 @@ func TestDecideSelfDeployIdleWait(t *testing.T) {
 	raw := started.Format(time.RFC3339Nano) + " -1ns"
 
 	t.Run("idle immediately completes", func(t *testing.T) {
-		got, err := decideSelfDeployIdleWait(raw, false, false, started.Add(5*time.Minute), 10*time.Minute, time.Hour)
+		got, err := decideSelfDeployIdleWait(raw, false, started.Add(5*time.Minute), 10*time.Minute, time.Hour)
 		if err != nil || !got.Done || got.TimedOut || got.ShouldReport {
 			t.Fatalf("got=%+v err=%v", got, err)
 		}
 	})
 
 	t.Run("reports at interval boundary and waits", func(t *testing.T) {
-		got, err := decideSelfDeployIdleWait(raw, true, false, started.Add(12*time.Minute), 10*time.Minute, time.Hour)
+		got, err := decideSelfDeployIdleWait(raw, true, started.Add(12*time.Minute), 10*time.Minute, time.Hour)
 		if err != nil || got.Done || got.TimedOut || !got.ShouldReport || got.ReportStep != 10*time.Minute {
 			t.Fatalf("got=%+v err=%v", got, err)
 		}
@@ -45,14 +45,14 @@ func TestDecideSelfDeployIdleWait(t *testing.T) {
 
 	t.Run("does not re-report same step", func(t *testing.T) {
 		reportedRaw := started.Format(time.RFC3339Nano) + " 10m0s"
-		got, err := decideSelfDeployIdleWait(reportedRaw, false, true, started.Add(15*time.Minute), 10*time.Minute, time.Hour)
+		got, err := decideSelfDeployIdleWait(reportedRaw, true, started.Add(15*time.Minute), 10*time.Minute, time.Hour)
 		if err != nil || got.Done || got.TimedOut || got.ShouldReport {
 			t.Fatalf("got=%+v err=%v", got, err)
 		}
 	})
 
 	t.Run("times out at wait limit", func(t *testing.T) {
-		got, err := decideSelfDeployIdleWait(raw, false, true, started.Add(time.Hour), 10*time.Minute, time.Hour)
+		got, err := decideSelfDeployIdleWait(raw, true, started.Add(time.Hour), 10*time.Minute, time.Hour)
 		if err != nil || got.Done || !got.TimedOut || !got.ShouldReport || got.ReportStep != time.Hour {
 			t.Fatalf("got=%+v err=%v", got, err)
 		}

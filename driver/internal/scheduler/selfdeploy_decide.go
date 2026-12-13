@@ -49,8 +49,9 @@ func decideSelfDeployCooldown(raw string, now time.Time, retryWindow time.Durati
 }
 
 // decideSelfDeployIdleWait evaluates one tick of the self-deployment idle wait
-// from the persisted marker payload and current maintenance activity snapshot.
-func decideSelfDeployIdleWait(raw string, writersActive, sessionsActive bool, now time.Time, reportInterval, waitLimit time.Duration) (selfDeployIdleDecision, error) {
+// from the persisted marker payload and whether admitted writes remain. Live
+// sessions run outside the driver unit and do not block installation.
+func decideSelfDeployIdleWait(raw string, writersActive bool, now time.Time, reportInterval, waitLimit time.Duration) (selfDeployIdleDecision, error) {
 	startText, reportedText, _ := strings.Cut(raw, " ")
 	started, err := time.Parse(time.RFC3339Nano, startText)
 	if err != nil {
@@ -60,7 +61,7 @@ func decideSelfDeployIdleWait(raw string, writersActive, sessionsActive bool, no
 	if err != nil {
 		return selfDeployIdleDecision{}, err
 	}
-	if !writersActive && !sessionsActive {
+	if !writersActive {
 		return selfDeployIdleDecision{Done: true, Started: started}, nil
 	}
 	elapsed := now.Sub(started)
