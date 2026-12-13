@@ -176,7 +176,7 @@ class SupervisorTests(unittest.TestCase):
             finally:m.STOP.clear()
     def test_container_policy(self):
         args=m.container_args("sha256:"+"a"*64,"orca-go-test-1","owner")
-        for pair in [("--user","1001:123"),("--cap-drop","ALL"),("--security-opt","no-new-privileges:true"),("--cpus","4"),("--memory","8g"),("--memory-swap","8g"),("--pids-limit","512"),("--oom-score-adj","500"),("--network","bridge")]:
+        for pair in [("--user","1001:123"),("--cap-drop","ALL"),("--security-opt","no-new-privileges:true"),("--cpus","8"),("--memory","8g"),("--memory-swap","8g"),("--pids-limit","512"),("--oom-score-adj","500"),("--network","bridge")]:
             i=args.index(pair[0]);self.assertEqual(args[i+1],pair[1])
         self.assertFalse(any(x in args for x in ["--privileged","--volume","-v","--mount","--env-file"]))
         self.assertNotIn("GH_TOKEN", " ".join(args))
