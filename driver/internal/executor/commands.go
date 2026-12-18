@@ -269,6 +269,11 @@ func (c *Commands) Review(ctx context.Context, repo, base, head string, estimate
 	if modelErr != nil {
 		runx.LoggerFrom(ctx).Warn("reviewer model error not recorded", "tier", tier, "err", modelErr)
 	}
+	timeoutRetry := false
+	if !retry && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && strings.TrimSpace(string(b)) == "" {
+		next, retry = c.selectNextTimeoutCandidate(ctx, tier, retryCandidates, used)
+		timeoutRetry = retry
+	}
 	if !retry {
 		return string(b), tier, err
 	}
@@ -279,13 +284,38 @@ func (c *Commands) Review(ctx context.Context, repo, base, head string, estimate
 	profile, _ = agentcli.Lookup(next.Agent)
 	spec.Env = c.reviewerEnv(profile)
 	spec.Timeout = profile.ReviewLimit()
-	runx.LoggerFrom(ctx).Info("reviewer model unavailable; retrying with next candidate", "tier", tier, "unavailable", used.String(), "selected", next.String())
+	if timeoutRetry {
+		runx.LoggerFrom(ctx).Info("reviewer timed out without output; retrying with next candidate", "tier", tier, "timed_out", used.String(), "selected", next.String())
+	} else {
+		runx.LoggerFrom(ctx).Info("reviewer model unavailable; retrying with next candidate", "tier", tier, "unavailable", used.String(), "selected", next.String())
+	}
 	if b, err = c.runSpec(ctx, spec); err != nil {
 		if _, _, modelErr = config.RetryAfterModelError(c.StateRoot, next, nil, b, err, time.Now()); modelErr != nil {
 			runx.LoggerFrom(ctx).Warn("reviewer model error not recorded", "tier", tier, "err", modelErr)
 		}
 	}
 	return string(b), tier, err
+}
+
+func (c *Commands) selectNextTimeoutCandidate(ctx context.Context, tier string, candidates []modelhealth.Ref, used modelhealth.Ref) (modelhealth.Ref, bool) {
+	remaining := make([]modelhealth.Ref, 0, len(candidates))
+	for _, ref := range candidates {
+		if ref != used {
+			remaining = append(remaining, ref)
+		}
+	}
+	if len(remaining) == 0 {
+		return modelhealth.Ref{}, false
+	}
+	if c.StateRoot == "" {
+		return remaining[0], true
+	}
+	registry, err := modelhealth.Open(c.StateRoot)
+	if err != nil {
+		runx.LoggerFrom(ctx).Warn("reviewer model registry unavailable; using first remaining candidate", "tier", tier, "err", err)
+		return remaining[0], true
+	}
+	return registry.Select(remaining, time.Now())
 }
 
 func (c *Commands) reviewerEnv(profile agentcli.Profile) []string {
