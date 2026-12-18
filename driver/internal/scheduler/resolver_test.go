@@ -923,6 +923,67 @@ func (f *racingIssues) CreateComment(ctx context.Context, id, body string) (task
 	return task.Comment{}, errors.New("write uncertain")
 }
 
+type bodyLimitIssues struct {
+	fakeIssues
+	fail error
+}
+
+func (f *bodyLimitIssues) CreateComment(ctx context.Context, id, body string) (task.Comment, error) {
+	if f.fail != nil {
+		return task.Comment{}, f.fail
+	}
+	if n := utf8.RuneCountInString(body); n > issues.FeishuBodyRunes {
+		return task.Comment{}, fmt.Errorf("feishu event body has %d characters, limit %d", n, issues.FeishuBodyRunes)
+	}
+	return f.fakeIssues.CreateComment(ctx, id, body)
+}
+
+func TestResolutionSaveOmitsSpecAfterPending(t *testing.T) {
+	ctx := context.Background()
+	l := &bodyLimitIssues{}
+	r := &Runtime{Clients: map[string]issues.Store{"/repo": l}}
+	store := resolutionStore{r, Ticket{ID: "id", Identifier: "ZCP-888", Repo: "/repo"}}
+	spec := strings.Repeat("规", 69000)
+	pending := resolver.Record{Version: 1, Attempt: 2, Phase: "pending", Creator: "a", Run: "run_1", Spec: spec, Agent: "claude"}
+	if err := store.Save(ctx, pending); err != nil {
+		t.Fatalf("pending save: %v", err)
+	}
+	if got, err := store.Load(ctx); err != nil || got == nil || got.Spec != spec {
+		t.Fatalf("pending record did not keep spec: err=%v", err)
+	}
+	running := pending
+	running.Phase, running.Task, running.Dispatch = "running", "task_1", "ctx_1"
+	if err := store.Save(ctx, running); err != nil {
+		t.Fatalf("running save: %v", err)
+	}
+	if running.Spec != spec {
+		t.Fatal("running save mutated caller record spec")
+	}
+	result := running
+	result.Phase, result.Outcome, result.Result = "result", "completed", strings.Repeat("果", 25000)
+	if err := store.Save(ctx, result); err != nil {
+		t.Fatalf("result save with %d-rune spec and %d-rune result: %v", utf8.RuneCountInString(spec), utf8.RuneCountInString(result.Result), err)
+	}
+	if result.Spec != spec {
+		t.Fatal("result save mutated caller record spec")
+	}
+	got, err := store.Load(ctx)
+	if err != nil || got == nil || got.Phase != "result" || got.Result != result.Result || got.Task != "task_1" || got.Dispatch != "ctx_1" || got.Run != "run_1" || got.Spec != "" {
+		t.Fatalf("result record did not read back cleanly: got=%+v err=%v", got, err)
+	}
+	for i, body := range l.comments[1:] {
+		if strings.Contains(body, "规") {
+			t.Fatalf("comment %d after pending carried spec (%d runes)", i+1, utf8.RuneCountInString(body))
+		}
+	}
+	l.fail = errors.New("feishu said no")
+	failed := result
+	failed.Outcome = "failed"
+	if err := store.Save(ctx, failed); err == nil || !strings.Contains(err.Error(), "resolver receipt write unconfirmed") || !strings.Contains(err.Error(), "feishu said no") || !errors.Is(err, l.fail) {
+		t.Fatalf("write error not preserved: %v", err)
+	}
+}
+
 // OF-162: a round that never dispatched neither fails nor succeeds, so its
 // waiting record keeps the consecutive failure count unchanged.
 func TestResolverEmptyRunIsNotUncertainKeepsFailures(t *testing.T) {

@@ -49,6 +49,9 @@ func (s resolutionStore) Load(ctx context.Context) (*resolver.Record, error) {
 // an earlier value (OF-116 clears a refused run), and matching that older copy
 // would leave the newer record in force.
 func (s resolutionStore) Save(ctx context.Context, p resolver.Record) error {
+	if p.Phase != "pending" {
+		p.Spec = ""
+	}
 	raw, err := json.Marshal(p)
 	if err != nil {
 		return err
@@ -67,7 +70,8 @@ func (s resolutionStore) Save(ctx context.Context, p resolver.Record) error {
 	if p.TopModelAccepted && (len(before) == 0 || !strings.Contains(before[len(before)-1], `"top_model_accepted":true`)) {
 		body = fmt.Sprintf("终审模型：%s 已接受 %s effort=%s；依据 worker-start launch.effective 与 worker 回报，dispatch=%s\n%s", p.Agent, p.Model, p.Effort, p.Dispatch, line)
 	}
-	if _, err = client.CreateComment(ctx, s.ticket.ID, body); err == nil {
+	_, writeErr := client.CreateComment(ctx, s.ticket.ID, body)
+	if writeErr == nil {
 		return nil
 	}
 	// A newer record from another writer may follow ours; finding ours after
@@ -77,7 +81,7 @@ func (s resolutionStore) Save(ctx context.Context, p resolver.Record) error {
 			return nil
 		}
 	}
-	return errors.New("resolver receipt write unconfirmed")
+	return errors.Join(errors.New("resolver receipt write unconfirmed"), writeErr)
 }
 
 // ResolveTicket runs in its own terminal; only the scheduler applies proposals.
