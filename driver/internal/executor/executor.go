@@ -501,7 +501,22 @@ func (e *Executor) execute(ctx context.Context, t Ticket, restored *checkpoint, 
 			cp = next
 		}
 		if !cp.Completed {
+			pollFailures := 0
+			infraBeforeErr := 0
+			pendingPollCharge := false
+			refundPollFailures := func() {
+				if pollFailures == 0 {
+					return
+				}
+				result.State.Infra -= pollFailures
+				pollFailures = 0
+			}
+			watch.pollRead = refundPollFailures
 			err = e.retryRead(ctx, t, &result, "task polling", func() error {
+				if pendingPollCharge {
+					pollFailures += result.State.Infra - infraBeforeErr
+					pendingPollCharge = false
+				}
 				report, waitErr = e.wait(ctx, result.RunID, taskID, result.DispatchID, c.PollInterval, &watch, observeIdle)
 				if errors.Is(waitErr, errModelStopped) {
 					report, waitErr = modelStopped, nil
@@ -510,6 +525,12 @@ func (e *Executor) execute(ctx context.Context, t Ticket, restored *checkpoint, 
 				if result.State.Owner == machine.OwnerResolver {
 					return nil
 				}
+				if waitErr == nil {
+					refundPollFailures()
+					return nil
+				}
+				infraBeforeErr = result.State.Infra
+				pendingPollCharge = true
 				return waitErr
 			})
 			if err != nil {
@@ -825,6 +846,7 @@ type workerWatch struct {
 	// failure.
 	ended           func() *orca.WorkerReport
 	persist         func(unobservedSince time.Time) error
+	pollRead        func()
 	unobservedSince time.Time
 }
 
@@ -943,6 +965,9 @@ func (e *Executor) wait(ctx context.Context, run, task, dispatch string, interva
 				}
 				return livenessFailure(reason), nil
 			}
+		}
+		if watch.pollRead != nil {
+			watch.pollRead()
 		}
 		if !completed {
 			if err := observeIdle(); err != nil {

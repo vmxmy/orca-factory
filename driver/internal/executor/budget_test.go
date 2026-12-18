@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -395,6 +396,7 @@ func (o *mixedBudgetOrca) TaskList(context.Context, string) ([]orca.Task, error)
 }
 func TestBudgetReadsStallReviewShareFakeClock(t *testing.T) {
 	e, _, tools, _, l, ticket := recoveryFixture(t)
+	e.Tools = &recoveringBaseline{recoveryTools: tools}
 	now := e.Now()
 	e.Now = func() time.Time { return now }
 	e.Config.PollInterval = 2 * time.Minute
@@ -413,11 +415,99 @@ func TestBudgetReadsStallReviewShareFakeClock(t *testing.T) {
 	e.Orca = &mixedBudgetOrca{idleOrca: idle}
 	tools.emptyReviews = 1
 	result, err := e.Execute(context.Background(), ticket)
-	if err != nil || result.State.Infra != 3 || result.State.Corrections != 0 || result.State.Owner != machine.OwnerResolver || !reflect.DeepEqual(sleeps, []time.Duration{time.Minute, 2 * time.Minute, 5 * time.Minute, 2 * time.Minute}) {
+	if err != nil || result.State.Infra != 3 || result.State.Corrections != 0 || result.State.Owner != machine.OwnerResolver || !reflect.DeepEqual(sleeps, []time.Duration{time.Minute, 5 * time.Minute, 2 * time.Minute, 5 * time.Minute, 2 * time.Minute}) {
 		t.Fatalf("result=%+v err=%v sleeps=%v", result, err, sleeps)
 	}
 	if len(idle.sends) != 1 {
 		t.Fatalf("nudge replayed: %v", idle.sends)
 	}
 	assertBudgetHandoff(t, l)
+}
+
+type pollingReadOrca struct {
+	*idleOrca
+	reads int
+	fail  []int
+	done  int
+}
+
+func (o *pollingReadOrca) TaskList(context.Context, string) ([]orca.Task, error) {
+	o.reads++
+	if slices.Contains(o.fail, o.reads) {
+		return nil, &infra.Ticket{Err: errors.New("orca read failed")}
+	}
+	return idleTask(o.reads >= o.done), nil
+}
+
+func TestTaskPollingIsolatedReadFailureKeepsInfraBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		baselineFail bool
+		fail         []int
+		done         int
+		infra        int
+		resolver     bool
+	}{
+		{"isolated failures", false, []int{1, 3, 5}, 7, 0, false},
+		{"consecutive failures", false, []int{1, 2, 3}, 9, 3, true},
+		{"refunded on worker_done", false, []int{1, 2}, 3, 0, false},
+		{"prior baseline failure preserved", true, []int{1, 3}, 5, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, _, tools, _, l, ticket := recoveryFixture(t)
+			if tc.baselineFail {
+				e.Tools = &recoveringBaseline{recoveryTools: tools}
+			}
+			now := e.Now()
+			e.Now = func() time.Time { return now }
+			e.Config.PollInterval = time.Minute
+			e.Config.WorkerIdleTimeout = 24 * time.Hour
+			e.Sleep = func(_ context.Context, d time.Duration) error { now = now.Add(d); return nil }
+			idle := &idleOrca{worktree: "/worker"}
+			idle.terminals = func(int) ([]orca.Terminal, error) {
+				return []orca.Terminal{{WorktreePath: "/worker", LastOutputAt: now.UnixMilli()}}, nil
+			}
+			o := &pollingReadOrca{idleOrca: idle, fail: tc.fail, done: tc.done}
+			e.Orca = o
+			result, err := e.Execute(context.Background(), ticket)
+			if err != nil {
+				t.Fatalf("execute: %v", err)
+			}
+			if result.State.Infra != tc.infra || (result.State.Owner == machine.OwnerResolver) != tc.resolver {
+				t.Fatalf("%s: infra=%d owner=%s reads=%d; want infra=%d resolver=%t", tc.name, result.State.Infra, result.State.Owner, o.reads, tc.infra, tc.resolver)
+			}
+			if tc.resolver {
+				assertBudgetHandoff(t, l)
+			} else if o.reads < tc.done {
+				t.Fatalf("polling stopped early: reads=%d", o.reads)
+			}
+		})
+	}
+	t.Run("worker stall preserved across poll refund", func(t *testing.T) {
+		e, _, _, _, _, ticket := recoveryFixture(t)
+		now := e.Now()
+		e.Now = func() time.Time { return now }
+		e.Config.PollInterval = 2 * time.Minute
+		e.Config.WorkerIdleTimeout = time.Minute
+		e.Sleep = func(_ context.Context, d time.Duration) error { now = now.Add(d); return nil }
+		idle := &idleOrca{worktree: "/worker"}
+		staleOutput := now.Add(-2 * time.Minute).UnixMilli()
+		var o *pollingReadOrca
+		idle.terminals = func(int) ([]orca.Terminal, error) {
+			last := staleOutput
+			if o.reads >= 4 {
+				last = now.UnixMilli()
+			}
+			return []orca.Terminal{{WorktreePath: "/worker", LastOutputAt: last}}, nil
+		}
+		o = &pollingReadOrca{idleOrca: idle, fail: []int{3}, done: 5}
+		e.Orca = o
+		result, err := e.Execute(context.Background(), ticket)
+		if err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+		if result.State.Infra != 1 || result.State.Owner != machine.OwnerMerge || o.reads != 5 {
+			t.Fatalf("infra=%d owner=%s reads=%d; want infra=1 owner=%s reads=5", result.State.Infra, result.State.Owner, o.reads, machine.OwnerMerge)
+		}
+	})
 }
