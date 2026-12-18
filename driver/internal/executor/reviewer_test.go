@@ -539,3 +539,224 @@ func TestReviewerArgvSkipStateRootFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestReviewTimeoutUsesNextCandidate(t *testing.T) {
+	limit, err := os.ReadFile("../../testdata/recorded/claude-model-limit.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	primary := modelhealth.Ref{Agent: "codex", Model: "gpt-6.3-astra", Effort: "high"}
+	fallback := modelhealth.Ref{Agent: "claude", Model: "claude-opus-5-5", Effort: "high"}
+	third := modelhealth.Ref{Agent: "claude", Model: "claude-sonnet-5-5", Effort: "high"}
+	cmdFor := func(ref modelhealth.Ref) string {
+		cmd, err := config.GenerateReviewerCommand(ref.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cmd
+	}
+	firstCmd := cmdFor(primary)
+	fallbackCmd := cmdFor(fallback)
+	thirdCmd := cmdFor(third)
+
+	t.Run("timeout without and with output", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			output []byte
+			runs   int
+		}{
+			{"timeout without output", nil, 2},
+			{"timeout with whitespace output", []byte(" \n\t "), 2},
+			{"timeout with output", []byte("partial review"), 1},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				state := t.TempDir()
+				var logBuf bytes.Buffer
+				ctx := runx.WithLogger(context.Background(), slog.New(slog.NewTextHandler(&logBuf, nil)))
+				var commands []string
+				c := &Commands{
+					ReviewerCommand:    firstCmd,
+					ReviewerCandidates: []modelhealth.Ref{primary, fallback},
+					StateRoot:          state,
+					Run: func(_ context.Context, s runx.Spec) ([]byte, error) {
+						if s.Path != "/bin/sh" {
+							return nil, nil
+						}
+						commands = append(commands, s.Args[3])
+						if len(commands) == 1 {
+							return tc.output, context.DeadlineExceeded
+						}
+						return []byte(`{"verdict":"green","step":"review"}`), nil
+					},
+				}
+				c.Run = withReviewerRole(t, c.Run)
+				_, _, err := c.Review(ctx, t.TempDir(), "origin/main", "HEAD", nil)
+				if len(commands) != tc.runs || (tc.runs == 1) != (err != nil) {
+					t.Fatalf("runs=%d want %d err=%v", len(commands), tc.runs, err)
+				}
+				if tc.runs == 2 && commands[1] != fallbackCmd {
+					t.Fatalf("retry command=%q want %q", commands[1], fallbackCmd)
+				}
+				registry, err := modelhealth.Open(state)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if s := registry.Status(primary, time.Now()); s.State == modelhealth.Unavailable {
+					t.Fatalf("timeout recorded in model registry: %+v", s)
+				}
+				logs := logBuf.String()
+				wantLog := tc.runs == 2
+				if gotLog := strings.Contains(logs, "reviewer timed out without output; retrying with next candidate"); gotLog != wantLog {
+					t.Fatalf("timeout retry log=%v want %v:\n%s", gotLog, wantLog, logs)
+				}
+			})
+		}
+	})
+
+	t.Run("caller context expired does not retry", func(t *testing.T) {
+		state := t.TempDir()
+		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer cancel()
+		runs := 0
+		c := &Commands{
+			ReviewerCommand:    firstCmd,
+			ReviewerCandidates: []modelhealth.Ref{primary, fallback},
+			StateRoot:          state,
+			Run: func(_ context.Context, s runx.Spec) ([]byte, error) {
+				if s.Path != "/bin/sh" {
+					return nil, nil
+				}
+				runs++
+				return nil, context.DeadlineExceeded
+			},
+		}
+		c.Run = withReviewerRole(t, c.Run)
+		if _, _, err := c.Review(ctx, t.TempDir(), "origin/main", "HEAD", nil); !errors.Is(err, context.DeadlineExceeded) || runs != 1 {
+			t.Fatalf("runs=%d err=%v; want 1, DeadlineExceeded", runs, err)
+		}
+	})
+
+	t.Run("skips cooling candidate and handles none available", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			candidates []modelhealth.Ref
+			wantCmds   []string
+			wantErr    bool
+		}{
+			{"skips cooling fallback", []modelhealth.Ref{primary, fallback, third}, []string{firstCmd, thirdCmd}, false},
+			{"all remaining cooling", []modelhealth.Ref{primary, fallback}, []string{firstCmd}, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				state := t.TempDir()
+				registry, err := modelhealth.Open(state)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := registry.Record(modelhealth.Status{
+					Ref:       fallback,
+					State:     modelhealth.Unavailable,
+					Reason:    "usage_limit",
+					Until:     time.Now().Add(time.Hour),
+					CheckedAt: time.Now(),
+				}); err != nil {
+					t.Fatal(err)
+				}
+				var commands []string
+				c := &Commands{
+					ReviewerCommand:    firstCmd,
+					ReviewerCandidates: tc.candidates,
+					StateRoot:          state,
+					Run: func(_ context.Context, s runx.Spec) ([]byte, error) {
+						if s.Path != "/bin/sh" {
+							return nil, nil
+						}
+						commands = append(commands, s.Args[3])
+						if len(commands) == 1 {
+							return nil, context.DeadlineExceeded
+						}
+						return []byte(`{"verdict":"green","step":"review"}`), nil
+					},
+				}
+				c.Run = withReviewerRole(t, c.Run)
+				_, _, err = c.Review(context.Background(), t.TempDir(), "origin/main", "HEAD", nil)
+				if (err != nil) != tc.wantErr {
+					t.Fatalf("err=%v wantErr=%v", err, tc.wantErr)
+				}
+				if !slices.Equal(commands, tc.wantCmds) {
+					t.Fatalf("commands=%q want %q", commands, tc.wantCmds)
+				}
+			})
+		}
+	})
+
+	t.Run("empty state root uses first remaining candidate", func(t *testing.T) {
+		var commands []string
+		c := &Commands{
+			ReviewerCommand:    firstCmd,
+			ReviewerCandidates: []modelhealth.Ref{primary, fallback},
+			Run: func(_ context.Context, s runx.Spec) ([]byte, error) {
+				if s.Path != "/bin/sh" {
+					return nil, nil
+				}
+				commands = append(commands, s.Args[3])
+				if len(commands) == 1 {
+					return nil, context.DeadlineExceeded
+				}
+				return []byte(`{"verdict":"green","step":"review"}`), nil
+			},
+		}
+		c.Run = withReviewerRole(t, c.Run)
+		if _, _, err := c.Review(context.Background(), t.TempDir(), "origin/main", "HEAD", nil); err != nil {
+			t.Fatalf("Review() error = %v", err)
+		}
+		if !slices.Equal(commands, []string{firstCmd, fallbackCmd}) {
+			t.Fatalf("commands=%q want [%q %q]", commands, firstCmd, fallbackCmd)
+		}
+	})
+
+	t.Run("retry failures behave as configured", func(t *testing.T) {
+		for _, tc := range []struct {
+			name             string
+			secondOutput     []byte
+			secondErr        error
+			fallbackRecorded bool
+		}{
+			{"retry model error recorded", limit, errors.New("exit status 1"), true},
+			{"retry timeout stops after second run", nil, context.DeadlineExceeded, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				state := t.TempDir()
+				runs := 0
+				c := &Commands{
+					ReviewerCommand:    firstCmd,
+					ReviewerCandidates: []modelhealth.Ref{primary, fallback},
+					StateRoot:          state,
+					Run: func(_ context.Context, s runx.Spec) ([]byte, error) {
+						if s.Path != "/bin/sh" {
+							return nil, nil
+						}
+						runs++
+						if runs == 1 {
+							return nil, context.DeadlineExceeded
+						}
+						return tc.secondOutput, tc.secondErr
+					},
+				}
+				c.Run = withReviewerRole(t, c.Run)
+				if _, _, err := c.Review(context.Background(), t.TempDir(), "origin/main", "HEAD", nil); err == nil || runs != 2 {
+					t.Fatalf("runs=%d err=%v; want 2, non-nil error", runs, err)
+				}
+				registry, err := modelhealth.Open(state)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if s := registry.Status(primary, time.Now()); s.State == modelhealth.Unavailable {
+					t.Fatalf("primary timeout recorded: %+v", s)
+				}
+				if got := registry.Status(fallback, time.Now()).State == modelhealth.Unavailable; got != tc.fallbackRecorded {
+					t.Fatalf("fallback recorded=%v want %v", got, tc.fallbackRecorded)
+				}
+			})
+		}
+	})
+}
