@@ -50,12 +50,34 @@ var (
 	usageLimitReset = regexp.MustCompile(`(?im)^\W*you['’]ve hit your [^\n]*\blimit[ \t]*·[ \t]*resets\b`)
 )
 
+// codexUsageLimit matches Codex's quota notice line, which starts with ERROR:
+// (allowing only leading horizontal whitespace) followed by the usage-limit sentence.
+var (
+	codexUsageLimit = regexp.MustCompile(`(?im)^[ \t]*error:[ \t]*you['’]ve hit your usage limit\.[^\n]*`)
+	codexResetDate  = regexp.MustCompile(`(?i)\btry again at ([a-z]{3}) ([0-9]{1,2})(?:st|nd|rd|th), ([0-9]{4}) ([0-9]{1,2}:[0-9]{2}) (am|pm)\b`)
+)
+
 // loginRequired matches Claude's own authentication failure lines: the -p
 // error and the interactive notice. The leading run may hold only symbols and
 // spaces, so an agent quoting the notice inside a sentence does not match.
 var loginRequired = regexp.MustCompile(`(?im)^[^\p{L}\p{N}\n]*(?:failed to authenticate[.:][ \t]*(?:oauth|api error: 401)\b|login expired[ \t]*·[ \t]*please run /login[ \t]*$)`)
 
 var resetDate = regexp.MustCompile(`resets ([A-Z][a-z]{2} [0-9]{1,2}), ([0-9]{1,2}(?::[0-9]{2})?[ap]m) \(([^)]+)\)`)
+
+func parseCodexReset(output string) time.Time {
+	for _, line := range codexUsageLimit.FindAllString(output, -1) {
+		match := codexResetDate.FindStringSubmatch(line)
+		if match == nil {
+			continue
+		}
+		month := strings.ToUpper(match[1][:1]) + strings.ToLower(match[1][1:])
+		stamp := fmt.Sprintf("%s %s, %s %s %s", month, match[2], match[3], match[4], strings.ToUpper(match[5]))
+		if t, err := time.ParseInLocation("Jan 2, 2006 3:04 PM", stamp, time.Local); err == nil {
+			return t
+		}
+	}
+	return time.Time{}
+}
 
 // Classify retains only reason codes, never raw provider output.
 func Classify(ref Ref, output string, err error, now time.Time) Status {
@@ -82,6 +104,9 @@ func Classify(ref Ref, output string, err error, now time.Time) Status {
 				}
 			}
 		}
+	case codexUsageLimit.MatchString(output):
+		s.State, s.Reason = Unavailable, "usage_limit"
+		s.Until = parseCodexReset(output)
 	case err != nil:
 		s.Reason = "probe_failed"
 	case strings.TrimSpace(output) == "ok":

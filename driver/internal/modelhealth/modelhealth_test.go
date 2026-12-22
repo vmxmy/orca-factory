@@ -215,3 +215,133 @@ func TestRegistryKeepsLongerCooldown(t *testing.T) {
 		t.Fatalf("status = %+v, want the 48 hour cooldown kept", got)
 	}
 }
+
+func TestClassifyCodexUsageLimitRecorded(t *testing.T) {
+	shanghai, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevLocal := time.Local
+	time.Local = shanghai
+	t.Cleanup(func() { time.Local = prevLocal })
+
+	b, err := os.ReadFile(filepath.Join("../../testdata/recorded", "codex-usage-limit.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := "\n" + string(b)
+	ref := modelhealth.Ref{Agent: "codex", Model: "gpt-6.3-astra", Effort: "low"}
+	exitErr := errors.New("exit status 1")
+
+	before := time.Date(2026, 12, 22, 14, 9, 0, 0, shanghai)
+	got := modelhealth.Classify(ref, output, exitErr, before)
+	if got.State != modelhealth.Unavailable || got.Reason != "usage_limit" || got.Ref != ref || !got.CheckedAt.Equal(before) {
+		t.Fatalf("before status = %+v", got)
+	}
+	if got.Until.Format(time.RFC3339) != "2026-12-27T14:42:00+08:00" {
+		t.Fatalf("before until = %s, want 2026-12-27T14:42:00+08:00", got.Until.Format(time.RFC3339))
+	}
+
+	after := time.Date(2026, 12, 28, 9, 0, 0, 0, shanghai)
+	gotAfter := modelhealth.Classify(ref, output, exitErr, after)
+	if gotAfter.State != modelhealth.Unavailable || gotAfter.Reason != "usage_limit" || gotAfter.Ref != ref || !gotAfter.CheckedAt.Equal(after) {
+		t.Fatalf("after status = %+v", gotAfter)
+	}
+	wantAfter := after.Add(modelhealth.DefaultCooldown)
+	if !gotAfter.Until.Equal(wantAfter) {
+		t.Fatalf("after until = %s, want %s", gotAfter.Until.Format(time.RFC3339), wantAfter.Format(time.RFC3339))
+	}
+}
+
+func TestClassifyCodexUsageLimitVariants(t *testing.T) {
+	shanghai, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevLocal := time.Local
+	time.Local = shanghai
+	t.Cleanup(func() { time.Local = prevLocal })
+
+	ref := modelhealth.Ref{Agent: "codex", Model: "gpt-6.3-astra", Effort: "low"}
+	now := time.Date(2026, 12, 22, 14, 9, 0, 0, shanghai)
+	exitErr := errors.New("exit status 1")
+
+	for _, tc := range []struct {
+		name   string
+		output string
+		err    error
+		state  string
+		reason string
+		until  time.Time
+	}{
+		{
+			name:   "ascii apostrophe and leading spaces with 1st",
+			output: "  \t error: you've hit your usage limit. try again at Jan 1st, 2027 12:05 AM.\n",
+			err:    exitErr,
+			state:  modelhealth.Unavailable,
+			reason: "usage_limit",
+			until:  time.Date(2027, 1, 1, 0, 5, 0, 0, shanghai),
+		},
+		{
+			name:   "ordinal 2nd",
+			output: "ERROR: You’ve hit your usage limit. Or try again at Feb 2nd, 2027 9:30 AM.\n",
+			state:  modelhealth.Unavailable,
+			reason: "usage_limit",
+			until:  time.Date(2027, 2, 2, 9, 30, 0, 0, shanghai),
+		},
+		{
+			name:   "ordinal 3rd",
+			output: "ERROR: You've hit your usage limit. Or try again at Mar 3rd, 2027 11:59 PM.\n",
+			state:  modelhealth.Unavailable,
+			reason: "usage_limit",
+			until:  time.Date(2027, 3, 3, 23, 59, 0, 0, shanghai),
+		},
+		{
+			name:   "unparseable time falls back to default cooldown",
+			output: "ERROR: You've hit your usage limit. Try again at Foo 99th, 2027 25:99 PM.\n",
+			err:    exitErr,
+			state:  modelhealth.Unavailable,
+			reason: "usage_limit",
+			until:  now.Add(modelhealth.DefaultCooldown),
+		},
+		{
+			name:   "missing time falls back to default cooldown",
+			output: "ERROR: You've hit your usage limit.\n",
+			err:    exitErr,
+			state:  modelhealth.Unavailable,
+			reason: "usage_limit",
+			until:  now.Add(modelhealth.DefaultCooldown),
+		},
+		{
+			name:   "reset equal to now falls back to default cooldown",
+			output: "ERROR: You've hit your usage limit. Try again at Dec 22nd, 2026 2:09 PM.\n",
+			err:    exitErr,
+			state:  modelhealth.Unavailable,
+			reason: "usage_limit",
+			until:  now.Add(modelhealth.DefaultCooldown),
+		},
+		{
+			name:   "timestamp on different line is ignored",
+			output: "ERROR: You've hit your usage limit.\ntry again at Dec 27th, 2026 2:42 PM.\n",
+			err:    exitErr,
+			state:  modelhealth.Unavailable,
+			reason: "usage_limit",
+			until:  now.Add(modelhealth.DefaultCooldown),
+		},
+		{
+			name:   "quoted mid-line is not matched",
+			output: "worker 转述：ERROR: You’ve hit your usage limit. Try again at Dec 27th, 2026 2:42 PM.\n",
+			state:  modelhealth.Unknown,
+			reason: "unexpected_output",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := modelhealth.Classify(ref, tc.output, tc.err, now)
+			if got.State != tc.state || got.Reason != tc.reason || !got.Until.Equal(tc.until) {
+				t.Fatalf("got state=%s reason=%s until=%s; want state=%s reason=%s until=%s",
+					got.State, got.Reason, got.Until.Format(time.RFC3339),
+					tc.state, tc.reason, tc.until.Format(time.RFC3339))
+			}
+		})
+	}
+}
