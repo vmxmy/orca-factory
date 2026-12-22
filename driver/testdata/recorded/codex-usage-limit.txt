@@ -1,0 +1,26 @@
+WARNING: This thread is configured to ask a human for approval. `codex exec` runs non-interactively and immediately rejects approval requests it receives.
+- To review requests yourself, run this turn from the TUI.
+- To change the thread's saved reviewer, pass `--config 'approvals_reviewer="auto_review"'` to `codex exec resume`.
+- To disable approval prompts for this and future turns, pass `--config 'approval_policy="never"'` to `codex exec resume`.
+OpenAI Codex v0.179.0
+--------
+workdir: /tmp/claude-1000/-home-laoxu-github-orca-factory/0ad96872-05d8-4ed7-b17f-1a473b8d26f9/scratchpad/cxrepo
+model: gpt-6.3-astra
+provider: openai
+approval: on-request
+sandbox: read-only
+reasoning effort: low
+reasoning summaries: none
+--------
+user
+Reply with the single word: ok
+
+warning: Configured service tier `priority` is not advertised as supported for model `gpt-6.3-astra` and will be omitted from requests.
+warning: Model metadata for `gpt-6.3-astra` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.
+2026-12-22T06:09:02.380298Z  WARN codex_mcp_startup: MCP server unavailable server_name="example-mcp" reason="startup still pending; omitted from this turn"
+hook: SessionStart
+hook: SessionStart Completed
+hook: UserPromptSubmit
+hook: UserPromptSubmit Completed
+ERROR: You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 27th, 2026 2:42 PM.
+ERROR: You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 27th, 2026 2:42 PM.
