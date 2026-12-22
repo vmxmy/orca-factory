@@ -62,6 +62,9 @@ type Runtime struct {
 	Tuning           config.Tuning
 	Runners          *runnerhealth.Monitor
 	refused          map[string]error
+	automationList   []automationRow
+	automationReadAt time.Time
+	automationCached bool
 	// newClient binds a ledger client for a repository's env; Track calls it
 	// for every repository discovery hands over.
 	newClient func(context.Context, map[string]string) (issues.Store, error)
