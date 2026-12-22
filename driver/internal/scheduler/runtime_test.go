@@ -189,7 +189,11 @@ func TestTrackRetriesUnverifiableAutomation(t *testing.T) {
 	repos[1].Env = map[string]string{"AGENT_ISSUE_BACKEND": "github", "AGENT_GH_REPO": "p-b"}
 	oc := &startupOrca{fakeOrca: fakeOrca{automations: receipt(`{"automations":[{"enabled":true,"runContext":{"path":"/a"}},{"enabled":false,"runContext":{"path":"/b"}}]}`)}, failRead: 2}
 	lc := &fakeIssues{issues: []task.Issue{{ID: "b-ticket", Identifier: "ENG-2", Project: task.NamedID{ID: "p-b"}, State: task.NamedID{Name: "Todo"}, Labels: task.Connection[task.NamedID]{Nodes: []task.NamedID{{Name: "ready-for-agent"}}}}}}
-	r := &Runtime{Orca: oc, DriverPath: "/driver"}
+	now := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
+	r := &Runtime{Orca: oc, DriverPath: "/driver", Now: func() time.Time {
+		now = now.Add(time.Minute)
+		return now
+	}}
 	var initialized []string
 	err := r.initialize(context.Background(), repos, func(_ context.Context, env map[string]string) (issues.Store, error) {
 		initialized = append(initialized, env["AGENT_GH_REPO"])

@@ -9,13 +9,56 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/vmxmy/orca-factory/driver/internal/config"
 	"github.com/vmxmy/orca-factory/driver/internal/orca"
 )
 
-const automationReadBackoff = 10 * time.Minute
+const (
+	automationReadBackoff = 10 * time.Minute
+	automationListReuse   = 30 * time.Second
+)
+
+type automationRow struct {
+	Enabled    *bool                            `json:"enabled"`
+	RunContext struct{ Path, ProjectID string } `json:"runContext"`
+}
+
+var automationCacheMu sync.Mutex
+
+func (r *Runtime) cachedAutomationList(now time.Time) ([]automationRow, bool) {
+	automationCacheMu.Lock()
+	defer automationCacheMu.Unlock()
+	if !r.automationCached || now.Before(r.automationReadAt) || now.Sub(r.automationReadAt) >= automationListReuse {
+		return nil, false
+	}
+	return r.automationList, true
+}
+
+func (r *Runtime) cacheAutomationList(now time.Time, rows []automationRow) {
+	automationCacheMu.Lock()
+	defer automationCacheMu.Unlock()
+	r.automationList = rows
+	r.automationReadAt = now
+	r.automationCached = true
+}
+
+func automationDisabled(rows []automationRow, repo config.Repository) bool {
+	for _, row := range rows {
+		matches := row.RunContext.Path != "" && filepath.Clean(row.RunContext.Path) == filepath.Clean(repo.Path)
+		project := repo.Env["AGENT_GH_REPO"]
+		if project != "" && row.RunContext.ProjectID == "github:"+project {
+			matches = true
+		}
+		unknown := row.RunContext.Path == "" && row.RunContext.ProjectID == ""
+		if (matches || unknown) && (row.Enabled == nil || *row.Enabled) {
+			return false
+		}
+	}
+	return true
+}
 
 func (r *Runtime) AutomationDisabled(ctx context.Context, repo config.Repository) (bool, error) {
 	if err := r.refused[repo.Path]; err != nil {
@@ -38,6 +81,9 @@ func (r *Runtime) AutomationDisabled(ctx context.Context, repo config.Repository
 			return false, errors.New(cached.Error)
 		}
 	}
+	if rows, ok := r.cachedAutomationList(now); ok {
+		return automationDisabled(rows, repo), nil
+	}
 	receipt, err := r.Orca.AutomationsList(ctx)
 	if err != nil {
 		err = fmt.Errorf("automation read failed: %w", err)
@@ -53,26 +99,13 @@ func (r *Runtime) AutomationDisabled(ctx context.Context, repo config.Repository
 	if path != "" {
 		_ = os.Remove(path)
 	}
-	var rows []struct {
-		Enabled    *bool                            `json:"enabled"`
-		RunContext struct{ Path, ProjectID string } `json:"runContext"`
-	}
+	var rows []automationRow
 	raw, ok := receipt["automations"]
 	if !ok || string(raw) == "null" || json.Unmarshal(raw, &rows) != nil {
 		return false, errors.New("incomplete automation list")
 	}
-	for _, row := range rows {
-		matches := row.RunContext.Path != "" && filepath.Clean(row.RunContext.Path) == filepath.Clean(repo.Path)
-		project := repo.Env["AGENT_GH_REPO"]
-		if project != "" && row.RunContext.ProjectID == "github:"+project {
-			matches = true
-		}
-		unknown := row.RunContext.Path == "" && row.RunContext.ProjectID == ""
-		if (matches || unknown) && (row.Enabled == nil || *row.Enabled) {
-			return false, nil
-		}
-	}
-	return true, nil
+	r.cacheAutomationList(now, rows)
+	return automationDisabled(rows, repo), nil
 }
 
 // A successful complete terminal enumeration provides positive absence proof.
