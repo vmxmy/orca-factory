@@ -52,8 +52,8 @@ func TestExternalCallLog(t *testing.T) {
 			if tc.name == "failure" && !strings.Contains(stderr, "boom-stderr") {
 				t.Fatalf("stderr %q", stderr)
 			}
-			if tc.name == "truncate" && len(stderr) != 2046 {
-				t.Fatalf("stderr length %d", len(stderr))
+			if tc.name == "truncate" && (!strings.HasPrefix(stderr, strings.Repeat("界", 170)) || !strings.Contains(stderr, "…[省略 5490 字节]…") || !strings.HasSuffix(stderr, strings.Repeat("界", 500))) {
+				t.Fatalf("stderr len=%d %q", len(stderr), stderr)
 			}
 			for _, secret := range []string{"ghp_SECRET123", "lin_api_SECRET", "github_pat_SECRET", "PRIVATEKEY", "PASSWORD", "Bearer PRIVATE", "user:pass@"} {
 				if strings.Contains(buf.String(), secret) {
@@ -171,4 +171,101 @@ func TestExternalCallLogRepeatedCredential(t *testing.T) {
 	if entry.Args[5] != "[REDACTED]" || entry.Args[7] != "echo [REDACTED]" {
 		t.Fatalf("redacted arguments = %q", entry.Args)
 	}
+}
+
+func TestExternalCallLogKeepsStderrTail(t *testing.T) {
+	t.Run("head and tail", func(t *testing.T) {
+		var buf bytes.Buffer
+		ctx := WithLogger(context.Background(), slog.New(slog.NewJSONHandler(&buf, nil)))
+		script := "printf 'HEAD /orca/cli.js:1\\n' >&2; i=0; while [ $i -lt 400 ]; do printf 'minified-js-' >&2; i=$((i+1)); done; printf '\\n界TypeError: tail marker\\n    at frame (cli.js:1:2)\\n' >&2; exit 1"
+		if _, err := Run(ctx, Spec{Path: "/bin/sh", Args: []string{"-c", script}, Timeout: 5 * time.Second}); err == nil {
+			t.Fatal("command should fail")
+		}
+		var entry map[string]any
+		if err := json.Unmarshal(buf.Bytes(), &entry); err != nil {
+			t.Fatalf("one JSON log line, got %q: %v", buf.String(), err)
+		}
+		stderr, _ := entry["stderr"].(string)
+		if len(stderr) > 2048 || !utf8.ValidString(stderr) {
+			t.Fatalf("stderr bounded and valid UTF-8: len=%d valid=%t", len(stderr), utf8.ValidString(stderr))
+		}
+		if !strings.HasPrefix(stderr, "HEAD /orca/cli.js:1") {
+			t.Fatalf("head kept: %.80q", stderr)
+		}
+		if !strings.Contains(stderr, "…[省略 ") || !strings.Contains(stderr, " 字节]…") {
+			t.Fatalf("missing omission marker: %q", stderr)
+		}
+		if !strings.Contains(stderr, "界TypeError: tail marker") || !strings.HasSuffix(strings.TrimSpace(stderr), "at frame (cli.js:1:2)") {
+			t.Fatalf("tail kept: ...%q", stderr[max(0, len(stderr)-120):])
+		}
+	})
+
+	t.Run("tail utf8 boundary", func(t *testing.T) {
+		var buf bytes.Buffer
+		ctx := WithLogger(context.Background(), slog.New(slog.NewJSONHandler(&buf, nil)))
+		script := "i=0; while [ $i -lt 2500 ]; do printf '界' >&2; i=$((i+1)); done; printf 'a' >&2; exit 1"
+		if _, err := Run(ctx, Spec{Path: "/bin/sh", Args: []string{"-c", script}, Timeout: 5 * time.Second}); err == nil {
+			t.Fatal("command should fail")
+		}
+		var entry map[string]any
+		if err := json.Unmarshal(buf.Bytes(), &entry); err != nil {
+			t.Fatalf("one JSON log line, got %q: %v", buf.String(), err)
+		}
+		stderr, _ := entry["stderr"].(string)
+		if len(stderr) > 2048 || !utf8.ValidString(stderr) {
+			t.Fatalf("stderr bounded and valid UTF-8: len=%d valid=%t", len(stderr), utf8.ValidString(stderr))
+		}
+		if !strings.HasPrefix(stderr, strings.Repeat("界", 170)) || !strings.Contains(stderr, "…[省略 5493 字节]…") || !strings.HasSuffix(stderr, strings.Repeat("界", 499)+"a") {
+			t.Fatalf("unexpected boundary truncation len=%d: %.40q ... %q", len(stderr), stderr, stderr[max(0, len(stderr)-40):])
+		}
+	})
+
+	t.Run("exact limit unchanged", func(t *testing.T) {
+		want := "HEAD:" + strings.Repeat("x", 2048-len("HEAD:")-len(":TAIL")) + ":TAIL"
+		var buf bytes.Buffer
+		ctx := WithLogger(context.Background(), slog.New(slog.NewJSONHandler(&buf, nil)))
+		if _, err := Run(ctx, Spec{Path: "/bin/sh", Args: []string{"-c", `printf '%s' "$1" >&2; exit 1`, "sh", want}, Timeout: 5 * time.Second}); err == nil {
+			t.Fatal("command should fail")
+		}
+		var entry map[string]any
+		if err := json.Unmarshal(buf.Bytes(), &entry); err != nil {
+			t.Fatalf("one JSON log line, got %q: %v", buf.String(), err)
+		}
+		stderr, _ := entry["stderr"].(string)
+		if stderr != want {
+			t.Fatalf("exact 2048-byte stderr altered: len=%d", len(stderr))
+		}
+	})
+
+	t.Run("tail credential redacted", func(t *testing.T) {
+		var buf bytes.Buffer
+		ctx := WithLogger(context.Background(), slog.New(slog.NewJSONHandler(&buf, nil)))
+		script := "printf 'HEAD-CRED\\n' >&2; i=0; while [ $i -lt 400 ]; do printf 'minified-js-' >&2; i=$((i+1)); done; printf '\\nTypeError: auth failed ghp_TAILSECRET123 Bearer TAILBEARER opaque-tail-secret\\n' >&2; exit 1"
+		if _, err := Run(ctx, Spec{
+			Path:    "/bin/sh",
+			Args:    []string{"-c", script, "sh", "--token", "opaque-tail-secret"},
+			Timeout: 5 * time.Second,
+		}); err == nil {
+			t.Fatal("command should fail")
+		}
+		var entry map[string]any
+		if err := json.Unmarshal(buf.Bytes(), &entry); err != nil {
+			t.Fatalf("one JSON log line, got %q: %v", buf.String(), err)
+		}
+		stderr, _ := entry["stderr"].(string)
+		if len(stderr) > 2048 || !utf8.ValidString(stderr) {
+			t.Fatalf("stderr bounded and valid UTF-8: len=%d valid=%t", len(stderr), utf8.ValidString(stderr))
+		}
+		if !strings.HasPrefix(stderr, "HEAD-CRED\n") {
+			t.Fatalf("head lost: %.40q", stderr)
+		}
+		if !strings.Contains(stderr, "TypeError: auth failed [REDACTED] [REDACTED] [REDACTED]") {
+			t.Fatalf("tail redaction missing: ...%q", stderr[max(0, len(stderr)-120):])
+		}
+		for _, secret := range []string{"ghp_TAILSECRET123", "TAILBEARER", "opaque-tail-secret"} {
+			if strings.Contains(buf.String(), secret) {
+				t.Fatalf("tail credential leaked (%s): %s", secret, buf.String())
+			}
+		}
+	})
 }
