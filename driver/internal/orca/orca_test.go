@@ -444,7 +444,7 @@ kill-always)
 	kill -KILL $$
 	;;
 wait-delay)
-	if [ "$n" -eq 1 ]; then sleep 0.5 & exit 0; fi
+	if [ "$n" -eq 1 ]; then sleep 3 & exit 0; fi
 	;;
 exit1)
 	if [ "$n" -eq 1 ]; then exit 1; fi
@@ -631,7 +631,7 @@ func TestPollingReadsReplayProcessWithoutExitStatus(t *testing.T) {
 
 		t.Run(r.name+"/timeout not replayed", func(t *testing.T) {
 			c, count, _ := pollingReplayClient(t, "timeout", r.sample)
-			c.Timeout = 50 * time.Millisecond
+			c.Timeout = time.Second
 			err := r.call(context.Background(), c)
 			var transient *infra.Transient
 			if !errors.As(err, &transient) {
@@ -645,9 +645,26 @@ func TestPollingReadsReplayProcessWithoutExitStatus(t *testing.T) {
 		t.Run(r.name+"/canceled not replayed", func(t *testing.T) {
 			c, count, _ := pollingReplayClient(t, "timeout", r.sample)
 			ctx, cancel := context.WithCancel(context.Background())
-			timer := time.AfterFunc(20*time.Millisecond, cancel)
-			defer timer.Stop()
+			canceled := make(chan struct{})
+			go func() {
+				defer close(canceled)
+				defer cancel()
+				tick := time.NewTicker(5 * time.Millisecond)
+				defer tick.Stop()
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case <-tick.C:
+						if b, err := os.ReadFile(count); err == nil && strings.Count(string(b), "x") >= 1 {
+							return
+						}
+					}
+				}
+			}()
 			err := r.call(ctx, c)
+			cancel()
+			<-canceled
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("err = %v, want context.Canceled", err)
 			}
