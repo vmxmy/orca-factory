@@ -63,6 +63,9 @@ type Ticket struct {
 	Number  int
 	NewTest bool
 }
+
+const defaultPollInterval = 5 * time.Second
+
 type Config struct {
 	// Merging requires durable correction evidence; it never authorizes a fresh run.
 	Merging                                                             bool
@@ -155,7 +158,7 @@ func (e *Executor) execute(ctx context.Context, t Ticket, restored *checkpoint, 
 		return result, errors.New("executor config requires a worker agent")
 	}
 	if c.PollInterval <= 0 {
-		c.PollInterval = time.Second
+		c.PollInterval = defaultPollInterval
 	}
 	if c.WorkerIdleTimeout <= 0 {
 		c.WorkerIdleTimeout = 15 * time.Minute
