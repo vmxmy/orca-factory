@@ -497,3 +497,40 @@ func TestExecutorStartUnobservedSurvivesRestart(t *testing.T) {
 		t.Fatalf("state=%+v err=%v stops=%d corrections=%+v", result.State, err, o.stops, r.requests)
 	}
 }
+
+func TestDefaultPollIntervalIsFiveSeconds(t *testing.T) {
+	e, _, _, _, _, ticket := fixture(t, "new-sha")
+	now := e.Now()
+	e.Now = func() time.Time { return now }
+	var sleeps []time.Duration
+	e.Sleep = func(_ context.Context, d time.Duration) error {
+		sleeps = append(sleeps, d)
+		now = now.Add(d)
+		return nil
+	}
+	o := &idleOrca{worktree: "/worker"}
+	o.tasks = func(n int) []orca.Task { return idleTask(n >= 4) }
+	o.terminals = func(int) ([]orca.Terminal, error) {
+		return []orca.Terminal{{WorktreePath: "/worker", LastOutputAt: now.UnixMilli()}}, nil
+	}
+	e.Orca = o
+	result, err := e.Execute(context.Background(), ticket)
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if result.State.Phase != machine.PhaseMergeQueue || result.State.Owner != machine.OwnerMerge {
+		t.Fatalf("state=%+v, want merge queue", result.State)
+	}
+	if o.poll != 4 {
+		t.Fatalf("task polls=%d, want 4", o.poll)
+	}
+	want := []time.Duration{5 * time.Second, 5 * time.Second, 5 * time.Second}
+	if len(sleeps) != len(want) {
+		t.Fatalf("sleeps=%v, want %v", sleeps, want)
+	}
+	for i, d := range want {
+		if sleeps[i] != d {
+			t.Fatalf("sleeps=%v, want %v", sleeps, want)
+		}
+	}
+}
