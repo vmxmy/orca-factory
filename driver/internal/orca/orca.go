@@ -101,7 +101,35 @@ var globalCodes = map[string]infra.Reason{
 	"unauthorized":            infra.AuthenticationFailed,
 }
 
+type callEnvelope struct {
+	ID     string  `json:"id"`
+	OK     *bool   `json:"ok"`
+	Result Receipt `json:"result"`
+	Error  *struct {
+		Code string  `json:"code"`
+		Data Receipt `json:"data"`
+	} `json:"error"`
+}
+
+func endedWithoutExitStatus(err error) bool {
+	reason := runx.ExitReason(err)
+	return strings.HasPrefix(reason, "signal:") || reason == "wait_delay" || reason == "start_failed"
+}
+
+func hasJSONErrorEnvelope(output []byte) bool {
+	var envelope callEnvelope
+	return json.Unmarshal(output, &envelope) == nil && envelope.OK != nil && !*envelope.OK
+}
+
 func (c *Client) call(ctx context.Context, args []string) (Receipt, error) {
+	return c.callCommand(ctx, args, false)
+}
+
+func (c *Client) callPollingRead(ctx context.Context, args []string) (Receipt, error) {
+	return c.callCommand(ctx, args, true)
+}
+
+func (c *Client) callCommand(ctx context.Context, args []string, replayOnNoExit bool) (Receipt, error) {
 	started := time.Now()
 	command := strings.Join(args[:min(2, len(args))], " ")
 	request, result := "", "runtime_error"
@@ -143,22 +171,18 @@ func (c *Client) call(ctx context.Context, args []string) (Receipt, error) {
 		args = append(args, "--full")
 	}
 	// runx redacts free-text arguments and records process diagnostics.
-	output, runErr := runx.Run(ctx, runx.Spec{Path: path, Args: args, Timeout: timeout})
+	spec := runx.Spec{Path: path, Args: args, Timeout: timeout}
+	output, runErr := runx.Run(ctx, spec)
+	if replayOnNoExit && endedWithoutExitStatus(runErr) && !hasJSONErrorEnvelope(output) {
+		output, runErr = runx.Run(ctx, spec)
+	}
 	if errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) {
 		return nil, infra.Classify(runErr)
 	}
 	if errors.Is(runErr, os.ErrNotExist) || errors.Is(runErr, os.ErrPermission) {
 		return nil, &infra.Global{Dep: infra.Orca, Reason: infra.ExecutableMissing, Err: errors.New("orca executable unavailable")}
 	}
-	var envelope struct {
-		ID     string  `json:"id"`
-		OK     *bool   `json:"ok"`
-		Result Receipt `json:"result"`
-		Error  *struct {
-			Code string  `json:"code"`
-			Data Receipt `json:"data"`
-		} `json:"error"`
-	}
+	var envelope callEnvelope
 	if err := json.Unmarshal(output, &envelope); err != nil || envelope.OK == nil {
 		// Discard parser errors: invalid JSON may contain credentials.
 		return nil, invalid("invalid orca response")
@@ -344,7 +368,7 @@ func (c *Client) TaskListing(ctx context.Context, run string) (TaskListing, erro
 	if run == "" {
 		return TaskListing{}, invalid("task list requires run")
 	}
-	receipt, err := c.call(ctx, []string{"orchestration", "task-list", "--run", run})
+	receipt, err := c.callPollingRead(ctx, []string{"orchestration", "task-list", "--run", run})
 	if err != nil {
 		return TaskListing{}, err
 	}
@@ -476,7 +500,7 @@ func (c *Client) WorkerList(ctx context.Context, o ListOptions) (Receipt, error)
 	if o.IncludeRemote {
 		args = append(args, "--include-remote")
 	}
-	return c.call(ctx, args)
+	return c.callPollingRead(ctx, args)
 }
 func (c *Client) WorkerStop(ctx context.Context, request, dispatch string) (Receipt, error) {
 	return c.mutate(ctx, request, []string{"orchestration", "worker-stop", "--dispatch", dispatch})
@@ -782,7 +806,7 @@ type Terminal struct {
 }
 
 func (c *Client) TerminalList(ctx context.Context) ([]Terminal, error) {
-	receipt, err := c.call(ctx, []string{"terminal", "list"})
+	receipt, err := c.callPollingRead(ctx, []string{"terminal", "list"})
 	if err != nil {
 		return nil, err
 	}

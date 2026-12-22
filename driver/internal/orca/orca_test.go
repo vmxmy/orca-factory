@@ -1,9 +1,11 @@
 package orca
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/vmxmy/orca-factory/driver/internal/infra"
+	"github.com/vmxmy/orca-factory/driver/internal/runx"
 )
 
 const firstID = "5e1dde31-cd0d-59a8-8358-5caf59d9e87f"
@@ -408,5 +411,333 @@ func TestRecordedTerminalUnknownOutput(t *testing.T) {
 	}
 	if unknown != 4 || len(rows) != 15 {
 		t.Fatalf("recorded mixed timestamps not exercised: unknown=%d rows=%d", unknown, len(rows))
+	}
+}
+
+func pollingReplayClient(t *testing.T, mode, sample string) (*Client, string, string) {
+	t.Helper()
+	t.Setenv("AGENT_DRIVER_STATE_ROOT", filepath.Join(t.TempDir(), "state"))
+	dir := t.TempDir()
+	response, err := filepath.Abs("../../testdata/recorded/" + sample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := filepath.Join(dir, "count")
+	argsLog := filepath.Join(dir, "args")
+	t.Setenv("ORCA_REPLAY_COUNT", count)
+	t.Setenv("ORCA_REPLAY_ARGS", argsLog)
+	t.Setenv("ORCA_REPLAY_RESPONSE", response)
+	t.Setenv("ORCA_REPLAY_MODE", mode)
+	cli := filepath.Join(dir, "orca")
+	script := `#!/bin/sh
+echo x >> "$ORCA_REPLAY_COUNT"
+printf '%s\n' "$*" >> "$ORCA_REPLAY_ARGS"
+n=$(wc -l < "$ORCA_REPLAY_COUNT")
+case "$ORCA_REPLAY_MODE" in
+kill)
+	if [ "$n" -eq 1 ]; then kill -KILL $$; fi
+	;;
+term)
+	if [ "$n" -eq 1 ]; then kill -TERM $$; fi
+	;;
+kill-always)
+	kill -KILL $$
+	;;
+wait-delay)
+	if [ "$n" -eq 1 ]; then sleep 0.5 & exit 0; fi
+	;;
+exit1)
+	if [ "$n" -eq 1 ]; then exit 1; fi
+	;;
+timeout)
+	sleep 5
+	;;
+error-envelope-exit1)
+	if [ "$n" -eq 1 ]; then
+		printf '%s\n' '{"ok":false,"error":{"code":"runtime_unavailable"}}'
+		exit 1
+	fi
+	;;
+error-envelope-kill)
+	if [ "$n" -eq 1 ]; then
+		printf '%s\n' '{"ok":false,"error":{"code":"runtime_unavailable"}}'
+		kill -KILL $$
+	fi
+	;;
+rejected-envelope)
+	if [ "$n" -eq 1 ]; then
+		printf '%s\n' '{"ok":false,"error":{"code":"invalid_argument"}}'
+		exit 1
+	fi
+	;;
+esac
+cat "$ORCA_REPLAY_RESPONSE"
+`
+	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return &Client{Path: cli, Timeout: 5 * time.Second}, count, argsLog
+}
+
+func pollingReplayCalls(t *testing.T, count string) int {
+	t.Helper()
+	b, err := os.ReadFile(count)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Count(string(b), "x")
+}
+
+func pollingReplayArgLines(t *testing.T, argsLog string) []string {
+	t.Helper()
+	b, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+}
+
+func TestPollingReadsReplayProcessWithoutExitStatus(t *testing.T) {
+	reads := []struct {
+		name, sample string
+		call         func(context.Context, *Client) error
+	}{
+		{
+			name:   "task-list",
+			sample: "orca-task-list.json",
+			call: func(ctx context.Context, c *Client) error {
+				tasks, err := c.TaskList(ctx, "run_polling")
+				if err != nil {
+					return err
+				}
+				if len(tasks) == 0 {
+					return errors.New("expected recorded tasks")
+				}
+				return nil
+			},
+		},
+		{
+			name:   "task-listing",
+			sample: "orca-task-list.json",
+			call: func(ctx context.Context, c *Client) error {
+				listing, err := c.TaskListing(ctx, "run_polling")
+				if err != nil {
+					return err
+				}
+				if len(listing.Tasks) == 0 {
+					return errors.New("expected recorded task listing")
+				}
+				return nil
+			},
+		},
+		{
+			name:   "workers",
+			sample: "orca-worker-list-liveness.json",
+			call: func(ctx context.Context, c *Client) error {
+				workers, err := c.Workers(ctx, ListOptions{Run: "run_9714ea9b8576", IncludeRemote: true})
+				if err != nil {
+					return err
+				}
+				if len(workers) == 0 {
+					return errors.New("expected recorded workers")
+				}
+				return nil
+			},
+		},
+		{
+			name:   "worker-list",
+			sample: "orca-worker-list-liveness.json",
+			call: func(ctx context.Context, c *Client) error {
+				receipt, err := c.WorkerList(ctx, ListOptions{Run: "run_9714ea9b8576", IncludeRemote: true})
+				if err != nil {
+					return err
+				}
+				if len(receipt["workers"]) == 0 {
+					return errors.New("expected recorded worker-list receipt")
+				}
+				return nil
+			},
+		},
+		{
+			name:   "terminal-list",
+			sample: "orca-terminal-list.json",
+			call: func(ctx context.Context, c *Client) error {
+				terminals, err := c.TerminalList(ctx)
+				if err != nil {
+					return err
+				}
+				if len(terminals) == 0 {
+					return errors.New("expected recorded terminals")
+				}
+				return nil
+			},
+		},
+	}
+
+	for _, r := range reads {
+		for _, mode := range []string{"kill", "term", "wait-delay"} {
+			t.Run(r.name+"/"+mode+" replays once", func(t *testing.T) {
+				c, count, argsLog := pollingReplayClient(t, mode, r.sample)
+				if err := r.call(context.Background(), c); err != nil {
+					t.Fatalf("unexpected error after replay: %v", err)
+				}
+				if calls := pollingReplayCalls(t, count); calls != 2 {
+					t.Fatalf("calls = %d, want 2", calls)
+				}
+				lines := pollingReplayArgLines(t, argsLog)
+				if len(lines) != 2 || lines[0] != lines[1] {
+					t.Fatalf("args across replay = %q, want two identical invocations", lines)
+				}
+			})
+		}
+
+		t.Run(r.name+"/killed twice stops after replay", func(t *testing.T) {
+			c, count, _ := pollingReplayClient(t, "kill-always", r.sample)
+			err := r.call(context.Background(), c)
+			var ticket *infra.Ticket
+			if !errors.As(err, &ticket) || ticket.Err.Error() != "invalid orca response" {
+				t.Fatalf("err = %v, want Ticket(invalid orca response)", err)
+			}
+			if calls := pollingReplayCalls(t, count); calls != 2 {
+				t.Fatalf("calls = %d, want 2", calls)
+			}
+		})
+
+		t.Run(r.name+"/start_failed replays once and keeps global class", func(t *testing.T) {
+			var buf bytes.Buffer
+			ctx := runx.WithLogger(context.Background(), slog.New(slog.NewJSONHandler(&buf, nil)))
+			c := &Client{Path: filepath.Join(t.TempDir(), "missing-orca"), Timeout: time.Second}
+			err := r.call(ctx, c)
+			var global *infra.Global
+			if !errors.As(err, &global) || global.Dep != infra.Orca || global.Reason != infra.ExecutableMissing {
+				t.Fatalf("err = %v, want Global(Orca, ExecutableMissing)", err)
+			}
+			if got := strings.Count(buf.String(), `"exit_reason":"start_failed"`); got != 2 {
+				t.Fatalf("start_failed runs = %d, want 2 (log: %s)", got, buf.String())
+			}
+		})
+
+		t.Run(r.name+"/exit 1 not replayed", func(t *testing.T) {
+			c, count, _ := pollingReplayClient(t, "exit1", r.sample)
+			err := r.call(context.Background(), c)
+			var ticket *infra.Ticket
+			if !errors.As(err, &ticket) {
+				t.Fatalf("err = %v, want Ticket", err)
+			}
+			if calls := pollingReplayCalls(t, count); calls != 1 {
+				t.Fatalf("calls = %d, want 1", calls)
+			}
+		})
+
+		t.Run(r.name+"/timeout not replayed", func(t *testing.T) {
+			c, count, _ := pollingReplayClient(t, "timeout", r.sample)
+			c.Timeout = 50 * time.Millisecond
+			err := r.call(context.Background(), c)
+			var transient *infra.Transient
+			if !errors.As(err, &transient) {
+				t.Fatalf("err = %v, want Transient", err)
+			}
+			if calls := pollingReplayCalls(t, count); calls != 1 {
+				t.Fatalf("calls = %d, want 1", calls)
+			}
+		})
+
+		t.Run(r.name+"/canceled not replayed", func(t *testing.T) {
+			c, count, _ := pollingReplayClient(t, "timeout", r.sample)
+			ctx, cancel := context.WithCancel(context.Background())
+			timer := time.AfterFunc(20*time.Millisecond, cancel)
+			defer timer.Stop()
+			err := r.call(ctx, c)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("err = %v, want context.Canceled", err)
+			}
+			if calls := pollingReplayCalls(t, count); calls != 1 {
+				t.Fatalf("calls = %d, want 1", calls)
+			}
+		})
+
+		for _, mode := range []string{"error-envelope-exit1", "error-envelope-kill"} {
+			t.Run(r.name+"/"+mode+" not replayed", func(t *testing.T) {
+				c, count, _ := pollingReplayClient(t, mode, r.sample)
+				err := r.call(context.Background(), c)
+				var global *infra.Global
+				if !errors.As(err, &global) || global.Dep != infra.Orca || global.Reason != infra.RuntimeUnavailable {
+					t.Fatalf("err = %v, want Global(Orca, RuntimeUnavailable)", err)
+				}
+				if calls := pollingReplayCalls(t, count); calls != 1 {
+					t.Fatalf("calls = %d, want 1", calls)
+				}
+			})
+		}
+
+		t.Run(r.name+"/rejected envelope not replayed", func(t *testing.T) {
+			c, count, _ := pollingReplayClient(t, "rejected-envelope", r.sample)
+			err := r.call(context.Background(), c)
+			var rejected *RejectedError
+			if !errors.As(err, &rejected) || rejected.Code != "invalid_argument" {
+				t.Fatalf("err = %v, want RejectedError(invalid_argument)", err)
+			}
+			if calls := pollingReplayCalls(t, count); calls != 1 {
+				t.Fatalf("calls = %d, want 1", calls)
+			}
+		})
+	}
+
+	nonPolling := []struct {
+		name, sample string
+		call         func(*Client) error
+	}{
+		{"worker-start", "orca-task-list.json", func(c *Client) error {
+			_, err := c.WorkerStart(context.Background(), firstID, StartOptions{Task: "task_one", Worktree: "current", Agent: "codex"})
+			return err
+		}},
+		{"worker-read", "orca-task-list.json", func(c *Client) error {
+			_, err := c.WorkerRead(context.Background(), ReadOptions{Dispatch: "ctx_one"})
+			return err
+		}},
+		{"terminal-create", "orca-terminal-send-wait-submit-shell.json", func(c *Client) error {
+			_, err := c.TerminalCreate(context.Background(), TerminalOptions{Worktree: "current", Title: "runner", Command: "codex"})
+			return err
+		}},
+		{"terminal-send", "orca-terminal-send-wait-submit-shell.json", func(c *Client) error {
+			_, err := c.TerminalSend(context.Background(), "term_polling", "hello")
+			return err
+		}},
+		{"terminal-close", "orca-terminal-send-wait-submit-shell.json", func(c *Client) error {
+			return c.TerminalClose(context.Background(), "term_polling")
+		}},
+		{"worktree-set", "orca-terminal-send-wait-submit-shell.json", func(c *Client) error {
+			_, err := c.WorktreeSet(context.Background(), BoardCard{Path: "/tmp/wt", Status: "driver-worker"})
+			return err
+		}},
+		{"worktree-rm", "orca-terminal-send-wait-submit-shell.json", func(c *Client) error {
+			return c.WorktreeRemove(context.Background(), "/tmp/wt")
+		}},
+		{"repo-list", "orca-task-list.json", func(c *Client) error {
+			_, err := c.RepoList(context.Background())
+			return err
+		}},
+		{"automations-list", "orca-task-list.json", func(c *Client) error {
+			_, err := c.AutomationsList(context.Background())
+			return err
+		}},
+		{"worker-stop", "orca-task-list.json", func(c *Client) error {
+			_, err := c.WorkerStop(context.Background(), firstID, "ctx_one")
+			return err
+		}},
+	}
+
+	for _, tc := range nonPolling {
+		t.Run("non-polling/"+tc.name+" killed not replayed", func(t *testing.T) {
+			c, count, _ := pollingReplayClient(t, "kill", tc.sample)
+			err := tc.call(c)
+			var ticket *infra.Ticket
+			if !errors.As(err, &ticket) {
+				t.Fatalf("err = %v, want Ticket", err)
+			}
+			if calls := pollingReplayCalls(t, count); calls != 1 {
+				t.Fatalf("calls = %d, want 1", calls)
+			}
+		})
 	}
 }
