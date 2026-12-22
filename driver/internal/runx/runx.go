@@ -57,9 +57,18 @@ func Run(ctx context.Context, spec Spec) (output []byte, err error) {
 				code = exit.ExitCode()
 			}
 		}
-		LoggerFrom(ctx).Log(ctx, level, "external command", "executable", filepath.Base(spec.Path),
-			"args", redactArgs(spec.Args), "exit_code", code, "duration", time.Since(started),
-			"stderr", redactStderr(stderr, spec.Args), "timed_out", errors.Is(ctx.Err(), context.DeadlineExceeded))
+		attrs := []any{
+			"executable", filepath.Base(spec.Path),
+			"args", redactArgs(spec.Args),
+			"exit_code", code,
+			"duration", time.Since(started),
+			"stderr", redactStderr(stderr, spec.Args),
+			"timed_out", errors.Is(ctx.Err(), context.DeadlineExceeded),
+		}
+		if code == -1 {
+			attrs = append(attrs, "exit_reason", ExitReason(err))
+		}
+		LoggerFrom(ctx).Log(ctx, level, "external command", attrs...)
 	}()
 	if spec.Timeout <= 0 {
 		return nil, errors.New("command requires a positive timeout")
@@ -97,6 +106,35 @@ func Run(ctx context.Context, spec Spec) (output []byte, err error) {
 		return output, &commandError{cause: err}
 	}
 	return output, nil
+}
+
+// ExitReason returns the ending reason for a Run error without a process exit
+// code. It returns an empty string for nil errors and normal exits.
+func ExitReason(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "canceled"
+	}
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return "wait_delay"
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		if exit.ExitCode() >= 0 {
+			return ""
+		}
+		if exit.ProcessState != nil {
+			if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+				return "signal:" + status.Signal().String()
+			}
+		}
+	}
+	return "start_failed"
 }
 
 // OrcaPath ignores PATH. An explicit override must be absolute; otherwise the
