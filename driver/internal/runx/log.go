@@ -2,6 +2,7 @@ package runx
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"regexp"
@@ -115,6 +116,12 @@ func RedactDiagnostic(text string) string {
 	return strings.ToValidUTF8(logx.RedactText(redactText(StripANSI(text))), "")
 }
 
+const (
+	maxStderrBytes  = 2048
+	stderrHeadBytes = 512
+	stderrTailBytes = 1500
+)
+
 func redactStderr(stderr string, args []string) string {
 	// Provider diagnostics can echo fragments after bounded capture truncation.
 	for _, arg := range args {
@@ -125,12 +132,30 @@ func redactStderr(stderr string, args []string) string {
 	}
 	stderr = redactValues(StripANSI(stderr), args)
 	stderr = RedactDiagnostic(stderr)
-	if len(stderr) > 2048 {
-		end := 2048
-		for !utf8.RuneStart(stderr[end]) {
-			end--
-		}
-		stderr = stderr[:end]
+	return truncateStderr(stderr)
+}
+
+func truncateStderr(stderr string) string {
+	if len(stderr) <= maxStderrBytes {
+		return stderr
 	}
-	return stderr
+	headEnd := stderrHeadBytes
+	for headEnd > 0 && !utf8.RuneStart(stderr[headEnd]) {
+		headEnd--
+	}
+	tailStart := len(stderr) - stderrTailBytes
+	for tailStart < len(stderr) && !utf8.RuneStart(stderr[tailStart]) {
+		tailStart++
+	}
+	for {
+		marker := fmt.Sprintf("\n…[省略 %d 字节]…\n", tailStart-headEnd)
+		overflow := headEnd + len(marker) + (len(stderr) - tailStart) - maxStderrBytes
+		if overflow <= 0 || tailStart >= len(stderr) {
+			return stderr[:headEnd] + marker + stderr[tailStart:]
+		}
+		tailStart = min(tailStart+overflow, len(stderr))
+		for tailStart < len(stderr) && !utf8.RuneStart(stderr[tailStart]) {
+			tailStart++
+		}
+	}
 }
