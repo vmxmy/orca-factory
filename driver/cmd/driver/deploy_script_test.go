@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -313,6 +314,155 @@ esac
 			}
 			if want := "#!/bin/bash\nset -eu\n" + scripts["orca-factory-driver"]; string(binary) != want {
 				t.Errorf("installed binary was not restored:\n%s", binary)
+			}
+		})
+	}
+}
+
+// Each stage blocks until the signal has been sent, so the interrupted step is
+// fixed. A group signal is what a terminal sends on Ctrl-C.
+func TestDeployScriptSignalRestores(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		signal     syscall.Signal
+		group      bool
+		stage      string
+		mode       string
+		wantMode   string
+		wantEvents string
+	}{
+		{"TERM while draining", syscall.SIGTERM, false, "drain", "running", "running", "drain\nresume old\n"},
+		{"TERM while waiting for idle", syscall.SIGTERM, false, "idle", "running", "running", "drain\nidle\nresume old\n"},
+		{"INT while waiting for idle", syscall.SIGINT, true, "idle", "running", "running", "drain\nidle\nresume old\n"},
+		{"HUP while waiting for idle", syscall.SIGHUP, true, "idle", "running", "running", "drain\nidle\nresume old\n"},
+		{"TERM while building", syscall.SIGTERM, false, "build", "running", "running", "drain\nidle\nbuild\nresume old\n"},
+		{"INT while building", syscall.SIGINT, true, "build", "running", "running", "drain\nidle\nbuild\nresume old\n"},
+		{"TERM after replacement", syscall.SIGTERM, false, "settle", "running", "running", "drain\nidle\nbuild\nrestart new\nsettle\nrestart old\nresume old\n"},
+		{"INT after replacement", syscall.SIGINT, true, "settle", "running", "running", "drain\nidle\nbuild\nrestart new\nsettle\nrestart old\nresume old\n"},
+		{"TERM when already draining", syscall.SIGTERM, false, "idle", "draining", "draining", "drain\nidle\n"},
+		{"TERM when already frozen", syscall.SIGTERM, false, "idle", "frozen", "draining", "drain\nidle\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			bin := filepath.Join(home, ".local/bin")
+			repo := filepath.Join(home, "repo")
+			for _, dir := range []string{bin, filepath.Join(repo, "driver")} {
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			realSleep, err := exec.LookPath("sleep")
+			if err != nil {
+				t.Fatal(err)
+			}
+			block := `block() {
+  echo "$1" >> "$EVENTS"
+  [ "$STAGE" = "$1" ] || return 0
+  touch "$HOME/reached"
+  until [ -e "$HOME/signaled" ]; do "$REAL_SLEEP" 0.02; done
+}
+`
+			driver := block + `case "$*" in
+  "maintenance drain --wait 2m") echo draining > "$HOME/mode"; block drain ;;
+  "maintenance resume --wait 2m") echo "resume $VERSION" >> "$EVENTS"; echo running > "$HOME/mode" ;;
+  "maintenance status")
+    active=false
+    if grep -q drain "$EVENTS"; then
+      grep -q idle "$EVENTS" || echo idle >> "$EVENTS"
+      if [ "$STAGE" = idle ] && [ ! -e "$HOME/signaled" ]; then active=true; touch "$HOME/reached"; fi
+    fi
+    echo "{\"mode\":\"$(cat "$HOME/mode")\",\"writersActive\":false,\"sessionsActive\":$active}"
+    exit 0 ;;
+  version) echo abc123; exit 0 ;;
+  *) exit 99 ;;
+esac
+echo "{\"mode\":\"$(cat "$HOME/mode")\"}"
+`
+			installed := "#!/bin/bash\nset -eu\nVERSION=old\n" + driver
+			scripts := map[string]string{
+				"git": `case "$1" in
+  fetch|merge) ;;
+  rev-parse) echo abc123 ;;
+  *) exit 99 ;;
+esac
+`,
+				"flock": "exit 0\n",
+				"sleep": block + `if [ "$1" = 5 ]; then block settle; else "$REAL_SLEEP" 0.02; fi
+`,
+				"systemctl": `version=old
+if grep -q '^VERSION=new' "$HOME/.local/bin/orca-factory-driver"; then version=new; fi
+echo "$2 $version" >> "$EVENTS"
+`,
+				"go": block + `block build
+sed 's/^VERSION=old/VERSION=new/' "$HOME/.local/bin/orca-factory-driver" > "$HOME/.local/bin/orca-factory-driver.new"
+chmod +x "$HOME/.local/bin/orca-factory-driver.new"
+`,
+			}
+			files := map[string]string{
+				filepath.Join(bin, "orca-factory-driver"): installed,
+				filepath.Join(home, "mode"):               tc.mode + "\n",
+				filepath.Join(home, "events"):             "",
+			}
+			for name, body := range scripts {
+				files[filepath.Join(bin, name)] = "#!/bin/bash\nset -eu\n" + body
+			}
+			for path, body := range files {
+				if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("HOME", home)
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("ORCA_FACTORY_REPO", repo)
+			t.Setenv("EVENTS", filepath.Join(home, "events"))
+			t.Setenv("STAGE", tc.stage)
+			t.Setenv("REAL_SLEEP", realSleep)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "bash", "../../deploy/ops/deploy.sh")
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			var output strings.Builder
+			cmd.Stdout, cmd.Stderr = &output, &output
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			for {
+				if _, err := os.Stat(filepath.Join(home, "reached")); err == nil {
+					break
+				}
+				if ctx.Err() != nil {
+					t.Fatalf("stage %s not reached", tc.stage)
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			target := cmd.Process.Pid
+			if tc.group {
+				target = -target
+			}
+			if err := syscall.Kill(target, tc.signal); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(home, "signaled"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Wait(); err == nil {
+				t.Errorf("interrupted deploy exited 0; output:\n%s", &output)
+			}
+			if ctx.Err() != nil {
+				t.Fatalf("interrupted deploy did not exit; output:\n%s", &output)
+			}
+			for path, want := range map[string]string{
+				filepath.Join(home, "events"):             tc.wantEvents,
+				filepath.Join(home, "mode"):               tc.wantMode + "\n",
+				filepath.Join(bin, "orca-factory-driver"): installed,
+			} {
+				got, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != want {
+					t.Errorf("%s:\n%s\nwant:\n%s", filepath.Base(path), got, want)
+				}
 			}
 		})
 	}

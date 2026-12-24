@@ -23,11 +23,11 @@ done
 git merge --ff-only -q origin/main
 D="$HOME/.local/bin/orca-factory-driver"
 SHA=$(git rev-parse --short HEAD)
-"$D" maintenance drain --wait 2m | grep -o '"mode":"[a-z]*"'
 replaced=false
 restore_on_failure() {
   exit_code=$?
   trap - EXIT
+  trap '' HUP INT TERM
   if [ "$exit_code" -ne 0 ]; then
     if [ "$replaced" = true ]; then
       cp -p "$B/orca-factory-driver" "$D.new"
@@ -38,9 +38,25 @@ restore_on_failure() {
   fi
   exit "$exit_code"
 }
+# Without a handler, a signal reaches the EXIT trap with status 0 and leaves the
+# driver draining. Maintenance set before this deploy is not ours to lift.
+held=false
+if "$D" maintenance status | grep -qE '"mode":"(draining|frozen)"'; then held=true; fi
+on_signal() {
+  kill $(jobs -pr) 2>/dev/null || true
+  if [ "$held" = true ]; then trap - EXIT; else trap restore_on_failure EXIT; fi
+  exit "$1"
+}
+trap 'on_signal 129' HUP
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
+"$D" maintenance drain --wait 2m | grep -o '"mode":"[a-z]*"'
 trap restore_on_failure EXIT
 idle='until "$0" maintenance status | grep -qF "\"writersActive\":false,\"sessionsActive\":false"; do sleep 15; done'
-timeout 3600 bash -c "$idle" "$D" || { echo "sessions still active; resuming"; exit 1; }
+# In the background: timeout leaves the terminal's process group, so Ctrl-C would
+# not reach it, and bash defers traps until a foreground command ends.
+timeout 3600 bash -c "$idle" "$D" &
+wait "$!" || { echo "sessions still active; resuming"; exit 1; }
 B="$STATE/deploy-backups/$(date -u +%Y%m%dT%H%M%SZ)-$SHA"
 mkdir -p "$B"
 cp -p "$D" "$B/"
@@ -51,5 +67,6 @@ systemctl --user restart orca-factory-driver orca-factory-feishu-gateway
 sleep 5
 systemctl --user is-active orca-factory-driver orca-factory-feishu-gateway
 "$D" maintenance resume --wait 2m | grep -o '"mode":"[a-z]*"'
+trap - HUP INT TERM
 echo "backup=$B"
 "$D" version
