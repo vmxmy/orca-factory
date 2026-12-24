@@ -1,0 +1,67 @@
+{
+  "id": "00000000-0000-4000-8000-000000000007",
+  "ok": true,
+  "result": {
+    "worktree": {
+      "id": "folder:00000000-0000-4000-8000-000000000001",
+      "repoId": "folder-workspace:00000000-0000-4000-8000-000000000006",
+      "creatorProvenance": {
+        "kind": "host"
+      },
+      "displayName": "example",
+      "comment": "",
+      "linkedIssue": null,
+      "linkedPR": null,
+      "linkedLinearIssue": null,
+      "linkedLinearIssueWorkspaceId": null,
+      "linkedLinearIssueOrganizationUrlKey": null,
+      "linkedGitLabMR": null,
+      "linkedGitLabIssue": null,
+      "linkedBitbucketPR": null,
+      "linkedAzureDevOpsPR": null,
+      "linkedGiteaPR": null,
+      "linkedWorkItem": null,
+      "linkedTaskSourceContext": null,
+      "isArchived": false,
+      "isUnread": true,
+      "isPinned": false,
+      "sortOrder": 1,
+      "lastActivityAt": 1,
+      "createdAt": 1,
+      "createdWithAgent": "claude",
+      "path": "/home/user/notes",
+      "head": "",
+      "branch": "",
+      "isBare": false,
+      "isSparse": false,
+      "isMainWorktree": false,
+      "hostId": "local",
+      "parentWorktreeId": null,
+      "childWorktreeIds": [],
+      "lineage": null,
+      "git": {
+        "path": "/home/user/notes",
+        "head": "",
+        "branch": "",
+        "isBare": false,
+        "isMainWorktree": false
+      },
+      "linkedItems": [],
+      "workspaceLineage": null,
+      "environment": {
+        "id": "local",
+        "name": "local"
+      },
+      "parent": null,
+      "address": {
+        "environment": "local",
+        "worktree": "folder:00000000-0000-4000-8000-000000000001",
+        "line": "--environment local --worktree folder:00000000-0000-4000-8000-000000000001"
+      }
+    },
+    "botOwned": true
+  },
+  "_meta": {
+    "runtimeId": "00000000-0000-4000-8000-000000000005"
+  }
+}

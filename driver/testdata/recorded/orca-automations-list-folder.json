@@ -1,0 +1,46 @@
+{
+  "id": "00000000-0000-4000-8000-000000000004",
+  "ok": true,
+  "result": {
+    "automations": [
+      {
+        "id": "00000000-0000-4000-8000-000000000002",
+        "name": "example",
+        "prompt": "example",
+        "precheck": null,
+        "agentId": "claude",
+        "runContext": null,
+        "sourceContext": null,
+        "bot": {
+          "botId": "00000000-0000-4000-8000-000000000003",
+          "runsIn": "chat",
+          "resultsTo": "chat"
+        },
+        "once": {
+          "by": 1
+        },
+        "projectId": "",
+        "executionTargetType": "local",
+        "executionTargetId": "local",
+        "schedulerOwner": "local_host_service",
+        "workspaceMode": "existing",
+        "workspaceId": "folder:00000000-0000-4000-8000-000000000001",
+        "baseBranch": null,
+        "reuseSession": false,
+        "timezone": "Asia/Shanghai",
+        "rrule": null,
+        "dtstart": null,
+        "enabled": true,
+        "nextRunAt": null,
+        "missedRunPolicy": "run_once_within_grace",
+        "missedRunGraceMinutes": 720,
+        "createdAt": 1,
+        "updatedAt": 1,
+        "launchSetup": {}
+      }
+    ]
+  },
+  "_meta": {
+    "runtimeId": "00000000-0000-4000-8000-000000000005"
+  }
+}

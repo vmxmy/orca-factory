@@ -32,6 +32,7 @@ type OrcaClient interface {
 	WorkerRelease(context.Context, string, string) (orca.Receipt, error)
 	WorktreeSet(context.Context, orca.BoardCard) (orca.Receipt, error)
 	AutomationsList(context.Context) (orca.Receipt, error)
+	FolderWorkspacePath(context.Context, string) (string, error)
 	WorkerList(context.Context, orca.ListOptions) (orca.Receipt, error)
 	TerminalCreate(context.Context, orca.TerminalOptions) (orca.Receipt, error)
 	WorkerAbandon(context.Context, string, string) (orca.Receipt, error)

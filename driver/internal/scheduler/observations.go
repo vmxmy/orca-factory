@@ -21,9 +21,14 @@ const (
 	automationListReuse   = 30 * time.Second
 )
 
+var errIncompleteAutomations = errors.New("incomplete automation list")
+
 type automationRow struct {
 	Enabled    *bool                            `json:"enabled"`
 	RunContext struct{ Path, ProjectID string } `json:"runContext"`
+	// workspaceRoots is set only for an automation that names no repository
+	// and runs in a folder workspace.
+	workspaceRoots []string
 }
 
 var automationCacheMu sync.Mutex
@@ -52,12 +57,109 @@ func automationDisabled(rows []automationRow, repo config.Repository) bool {
 		if project != "" && row.RunContext.ProjectID == "github:"+project {
 			matches = true
 		}
-		unknown := row.RunContext.Path == "" && row.RunContext.ProjectID == ""
+		for _, root := range row.workspaceRoots {
+			matches = matches || overlaps(root, repo.Path)
+		}
+		unknown := row.RunContext.Path == "" && row.RunContext.ProjectID == "" && row.workspaceRoots == nil
 		if (matches || unknown) && (row.Enabled == nil || *row.Enabled) {
 			return false
 		}
 	}
 	return true
+}
+
+// overlaps reports whether the resolved directory root is, contains or lies in
+// repo. A repo that cannot be resolved counts as overlapping.
+func overlaps(root, repo string) bool {
+	repo, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		return true
+	}
+	within := func(dir, path string) bool {
+		rel, err := filepath.Rel(dir, path)
+		return err != nil || filepath.IsLocal(rel)
+	}
+	return within(root, repo) || within(repo, root)
+}
+
+// folderWorkspaceID returns the folder workspace of an automation that
+// explicitly names no repository, or "" for any other or incomplete row.
+func folderWorkspaceID(row map[string]json.RawMessage) string {
+	if string(row["projectId"]) != `""` || string(row["runContext"]) != "null" || string(row["sourceContext"]) != "null" {
+		return ""
+	}
+	var id string
+	if json.Unmarshal(row["workspaceId"], &id) != nil || !strings.HasPrefix(id, "folder:") {
+		return ""
+	}
+	return id
+}
+
+// folderRoots returns the resolved folder and, inside a linked worktree, its
+// git directory, which lies in the main checkout.
+func folderRoots(folder string) ([]string, error) {
+	folder, err := filepath.EvalSymlinks(folder)
+	if err != nil {
+		return nil, err
+	}
+	for dir := folder; ; dir = filepath.Dir(dir) {
+		marker := filepath.Join(dir, ".git")
+		info, err := os.Stat(marker)
+		if errors.Is(err, os.ErrNotExist) && dir != filepath.Dir(dir) {
+			continue
+		}
+		if errors.Is(err, os.ErrNotExist) || err == nil && info.IsDir() {
+			return []string{folder}, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		data, err := os.ReadFile(marker)
+		if err != nil {
+			return nil, err
+		}
+		gitDir, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir: ")
+		if !ok {
+			return nil, fmt.Errorf("invalid git file %s", marker)
+		}
+		if !filepath.IsAbs(gitDir) {
+			gitDir = filepath.Join(dir, gitDir)
+		}
+		if gitDir, err = filepath.EvalSymlinks(gitDir); err != nil {
+			return nil, err
+		}
+		return []string{folder, gitDir}, nil
+	}
+}
+
+// readAutomations lists the automations and locates the folder workspaces of
+// the enabled ones that name no repository. A folder it cannot locate fails
+// the read: the automation may run in any repository.
+func (r *Runtime) readAutomations(ctx context.Context) ([]automationRow, error) {
+	receipt, err := r.Orca.AutomationsList(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var rows []automationRow
+	var fields []map[string]json.RawMessage
+	raw, ok := receipt["automations"]
+	if !ok || string(raw) == "null" || json.Unmarshal(raw, &rows) != nil || json.Unmarshal(raw, &fields) != nil {
+		return nil, errIncompleteAutomations
+	}
+	for i := range rows {
+		id := folderWorkspaceID(fields[i])
+		if id == "" || rows[i].Enabled == nil || !*rows[i].Enabled {
+			continue
+		}
+		folder, err := r.Orca.FolderWorkspacePath(ctx, id)
+		if err == nil {
+			rows[i].workspaceRoots, err = folderRoots(folder)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("automation folder workspace: %w", err)
+		}
+	}
+	return rows, nil
 }
 
 func (r *Runtime) AutomationDisabled(ctx context.Context, repo config.Repository) (bool, error) {
@@ -84,8 +186,8 @@ func (r *Runtime) AutomationDisabled(ctx context.Context, repo config.Repository
 	if rows, ok := r.cachedAutomationList(now); ok {
 		return automationDisabled(rows, repo), nil
 	}
-	receipt, err := r.Orca.AutomationsList(ctx)
-	if err != nil {
+	rows, err := r.readAutomations(ctx)
+	if err != nil && !errors.Is(err, errIncompleteAutomations) {
 		err = fmt.Errorf("automation read failed: %w", err)
 		if path != "" && ctx.Err() == nil {
 			cached.Error, cached.ExpiresAt = err.Error(), now.Add(automationReadBackoff)
@@ -99,10 +201,8 @@ func (r *Runtime) AutomationDisabled(ctx context.Context, repo config.Repository
 	if path != "" {
 		_ = os.Remove(path)
 	}
-	var rows []automationRow
-	raw, ok := receipt["automations"]
-	if !ok || string(raw) == "null" || json.Unmarshal(raw, &rows) != nil {
-		return false, errors.New("incomplete automation list")
+	if err != nil {
+		return false, err
 	}
 	r.cacheAutomationList(now, rows)
 	return automationDisabled(rows, repo), nil

@@ -100,9 +100,17 @@ type fakeOrca struct {
 	page        int
 	launches    []orca.TerminalOptions
 	cards       []orca.BoardCard
+	folders     map[string]string
 }
 
 func (f *fakeOrca) AutomationsList(context.Context) (orca.Receipt, error) { return f.automations, nil }
+func (f *fakeOrca) FolderWorkspacePath(_ context.Context, id string) (string, error) {
+	path, ok := f.folders[id]
+	if !ok {
+		return "", errors.New("selector_not_found")
+	}
+	return path, nil
+}
 func (f *fakeOrca) WorkerList(context.Context, orca.ListOptions) (orca.Receipt, error) {
 	if f.page >= len(f.pages) {
 		return nil, errors.New("missing page")

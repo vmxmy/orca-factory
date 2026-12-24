@@ -209,6 +209,19 @@ func TestRecordedWorktreeList(t *testing.T) {
 	}
 }
 
+// The show fixture is a real `orca worktree show --worktree folder:<id> --json`
+// receipt.
+func TestRecordedFolderWorkspacePath(t *testing.T) {
+	c := recordedClient(t, "orca-worktree-show-folder.json")
+	path, err := c.FolderWorkspacePath(context.Background(), "folder:00000000-0000-4000-8000-000000000001")
+	if path != "/home/user/notes" || err != nil {
+		t.Fatalf("path=%q err=%v", path, err)
+	}
+	if path, err := c.FolderWorkspacePath(context.Background(), "folder:other"); err == nil {
+		t.Fatalf("receipt for another workspace accepted: %q", path)
+	}
+}
+
 // The rm fixtures are real receipts from a probe workspace (OF-96): success,
 // Orca refusing an untracked file without --force, and a removed selector.
 func TestRecordedWorktreeRemove(t *testing.T) {

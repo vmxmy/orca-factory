@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -433,4 +434,81 @@ func TestAutomationListSharedAcrossRepositories(t *testing.T) {
 			t.Fatal("expected at least one Orca read")
 		}
 	})
+}
+
+const folderID = "folder:00000000-0000-4000-8000-000000000001"
+
+// The list fixture is a real `orca automations list --json` row that runs in a
+// folder workspace and names no repository.
+func TestAutomationInUnrelatedFolderAdmitsRepository(t *testing.T) {
+	data, err := os.ReadFile("../../testdata/recorded/orca-automations-list-folder.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded struct{ Result orca.Receipt }
+	if err := json.Unmarshal(data, &recorded); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	repo, folder := filepath.Join(root, "repo"), filepath.Join(root, "repo-notes")
+	for _, dir := range []string{repo, folder} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := &Runtime{Orca: &fakeOrca{automations: recorded.Result, folders: map[string]string{folderID: folder}}}
+	disabled, err := r.AutomationDisabled(context.Background(), config.Repository{Path: repo, Env: map[string]string{"AGENT_GH_REPO": "org/repo"}})
+	if !disabled || err != nil {
+		t.Fatalf("disabled=%v err=%v; want true, nil", disabled, err)
+	}
+}
+
+func TestAutomationTiedToRepositoryOrUnknownStillRefuses(t *testing.T) {
+	root := t.TempDir()
+	dir := func(name string) string {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	repo, inside, unrelated := dir("home/repo"), dir("home/repo/docs"), dir("notes")
+	linked := filepath.Join(root, "link")
+	if err := os.Symlink(repo, linked); err != nil {
+		t.Fatal(err)
+	}
+	gitDir, worktree := dir("home/repo/.git/worktrees/wt"), dir("wt/docs")
+	if err := os.WriteFile(filepath.Join(root, "wt", ".git"), []byte("gitdir: "+gitDir+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	row := func(fields string) string { return `{"enabled":true,"workspaceId":"` + folderID + `"` + fields + `}` }
+	unowned := row(`,"projectId":"","runContext":null,"sourceContext":null`)
+	for _, tc := range []struct{ name, row, folder string }{
+		{"folder is the repository", unowned, repo},
+		{"folder inside the repository", unowned, inside},
+		{"folder contains the repository", unowned, filepath.Dir(repo)},
+		{"folder is a symlink to the repository", unowned, linked},
+		{"folder inside a linked worktree", unowned, worktree},
+		{"folder does not exist", unowned, filepath.Join(root, "gone")},
+		{"workspace lookup fails", unowned, ""},
+		{"run context names the repository", row(`,"projectId":"","runContext":{"path":"` + repo + `"},"sourceContext":null`), unrelated},
+		{"source context present", row(`,"projectId":"","runContext":null,"sourceContext":{"projectId":"github:org/repo"}`), unrelated},
+		{"project id present", row(`,"projectId":"p1","runContext":null,"sourceContext":null`), unrelated},
+		{"project id missing", row(`,"runContext":null,"sourceContext":null`), unrelated},
+		{"run context missing", row(`,"projectId":"","sourceContext":null`), unrelated},
+		{"source context missing", row(`,"projectId":"","runContext":null`), unrelated},
+		{"enabled missing", strings.Replace(unowned, `"enabled":true,`, "", 1), unrelated},
+		{"workspace is not a folder", strings.Replace(unowned, "folder:", "id:", 1), unrelated},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			folders := map[string]string{}
+			if tc.folder != "" {
+				folders[folderID] = tc.folder
+			}
+			r := &Runtime{Orca: &fakeOrca{automations: receipt(`{"automations":[` + tc.row + `]}`), folders: folders}}
+			if disabled, _ := r.AutomationDisabled(context.Background(), config.Repository{Path: repo, Env: map[string]string{"AGENT_GH_REPO": "org/repo"}}); disabled {
+				t.Fatal("repository admitted")
+			}
+		})
+	}
 }
