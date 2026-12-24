@@ -712,6 +712,20 @@ func (c *Client) AutomationsList(ctx context.Context) (Receipt, error) {
 	return c.call(ctx, []string{"automations", "list"})
 }
 
+// FolderWorkspacePath returns the local directory of the folder workspace id
+// ("folder:<id>").
+func (c *Client) FolderWorkspacePath(ctx context.Context, id string) (string, error) {
+	receipt, err := c.call(ctx, []string{"worktree", "show", "--worktree", id})
+	if err != nil {
+		return "", err
+	}
+	var row struct{ ID, HostID, Path string }
+	if json.Unmarshal(receipt["worktree"], &row) != nil || row.ID != id || row.HostID != "local" || !filepath.IsAbs(row.Path) {
+		return "", invalid("invalid folder workspace")
+	}
+	return row.Path, nil
+}
+
 type Request struct {
 	RequestID string          `json:"requestId"`
 	State     string          `json:"state"`
