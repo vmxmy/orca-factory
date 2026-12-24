@@ -1,6 +1,6 @@
 # 项目教训
 
-按任务查对应小节，每条只写规则和原因。Go 工具、CI runner 与部署的背景见 [共享项目记忆](MEMORY.md)，命令用法见 [Driver 开发检查](../../driver/DEVELOPMENT.md)，外部输出格式见 [外部契约](../../driver/CONTRACTS.md)；那里已写明的不在这里重复。
+本文件记录按任务执行的规则，按任务查对应小节，每条只写规则和原因。背景和事实见 [共享项目记忆](MEMORY.md)，命令用法见 [Driver 开发检查](../../driver/DEVELOPMENT.md)，外部输出格式见 [外部契约](../../driver/CONTRACTS.md)；那里已写明的不在这里重复。
 
 ## 部署与常驻服务
 
@@ -9,7 +9,7 @@
 - 人工部署前，用 `gh run list --branch main --commit <SHA>` 确认该提交的 CI 已通过，因为 `deploy.sh` 不检查 CI。
 - 人工部署前，先单独查看构建用检出的分支、未提交改动和占用会话，因为 `deploy.sh` 会在那里把当前分支快进到 `origin/main`。
 - 人工部署前，用 `orca-factory-driver status --json` 确认没有票的 `deployment.state` 是 `deploy-intent`，因为此时装入别的版本会让那次自部署暂停。
-- 中断 `deploy.sh` 后，查 `orca-factory-driver maintenance status`，仍是 `draining` 就执行 `maintenance resume`，因为脚本被信号终止时退出 trap 可能读到退出码 0 而跳过恢复。
+- 用 SIGKILL 强杀 `deploy.sh` 后，查 `orca-factory-driver maintenance status`，仍是 `draining` 就先核对已安装的二进制，再执行 `maintenance resume`，因为 SIGKILL 无法捕获，脚本来不及恢复派工。
 - 清理 driver 的状态文件时，先 `systemctl --user stop` 并确认进程已退出，再挪文件，最后 `start`，因为退出中的旧进程可能把文件写回去。
 
 ## 合并与收尾

@@ -1,6 +1,6 @@
 # 项目经验
 
-本文件是 Claude Code 与 Codex 共享的项目经验唯一权威来源。入口是根 [AGENTS.md](../../AGENTS.md)，Claude Code 通过根 [CLAUDE.md](../../CLAUDE.md) 导入；本机自动记忆只保存索引。操作步骤见 [Driver 开发检查](../../driver/DEVELOPMENT.md)。
+本文件记录 Claude Code 与 Codex 共享的项目背景和事实；按任务执行的规则见 [项目教训](lessons.md)。两份文件不重复同一内容，入口都是根 [AGENTS.md](../../AGENTS.md)，Claude Code 通过根 [CLAUDE.md](../../CLAUDE.md) 导入；本机自动记忆只保存索引。操作步骤见 [Driver 开发检查](../../driver/DEVELOPMENT.md)。
 
 ## Go 工具与测试（2026-10-06）
 
