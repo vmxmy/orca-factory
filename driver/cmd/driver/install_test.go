@@ -136,31 +136,60 @@ func TestInstallRejectsArguments(t *testing.T) {
 	}
 }
 
-func TestInstallRejectsNonEnvironmentSharedDropIn(t *testing.T) {
+func TestInstallAcceptsResourceSharedDropIns(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	dropIns := filepath.Join(home, ".config/systemd/user/orca-factory-driver.service.d")
 	if err := os.MkdirAll(dropIns, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dropIns, "env.conf"), []byte("[Service]\nEnvironmentFile=%h/driver.env\n"), 0o644); err != nil {
-		t.Fatal(err)
+	confs := map[string]string{
+		"budget.conf": "[Service]\nSlice=example.slice\nMemoryAccounting=yes\nEnvironment=A=1\n",
+		"oom.conf":    "[Service]\n# comment\nOOMScoreAdjust=100\nManagedOOMPreference=avoid\n",
+		"memory.conf": "[Service]\nMemoryLow=1M\n",
 	}
-	if err := os.WriteFile(filepath.Join(dropIns, "restart.conf"), []byte("# serve only\n[Service]\nEnvironment=A=1\nRestart=always\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	runner := &installFakeRunner{}
-	err := installWith(nil, &bytes.Buffer{}, runner)
-	if err == nil || !strings.Contains(err.Error(), "restart.conf") || !strings.Contains(err.Error(), "Restart") {
-		t.Fatalf("install accepted non-environment drop-in: %v", err)
-	}
-	for _, path := range []string{".local/bin/orca-factory-driver", ".config/systemd/user/orca-factory-driver.service", ".config/systemd/user/orca-factory-driver-watch.service.d"} {
-		if _, statErr := os.Lstat(filepath.Join(home, path)); !errors.Is(statErr, os.ErrNotExist) {
-			t.Errorf("rejected install wrote %s: %v", path, statErr)
+	for name, content := range confs {
+		if err := os.WriteFile(filepath.Join(dropIns, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if len(runner.specs) != 0 {
-		t.Fatal("rejected install ran a command")
+	if err := installWith(nil, &bytes.Buffer{}, &installFakeRunner{}); err != nil {
+		t.Fatalf("install rejected resource drop-ins: %v", err)
+	}
+	for name, content := range confs {
+		if got, err := os.ReadFile(filepath.Join(dropIns, name)); err != nil || string(got) != content {
+			t.Errorf("install changed %s: %q %v", name, got, err)
+		}
+	}
+}
+
+func TestInstallRejectsBehaviourChangingSharedDropIn(t *testing.T) {
+	for _, directive := range []string{"ExecStart", "Restart", "UnknownDirective"} {
+		t.Run(directive, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			dropIns := filepath.Join(home, ".config/systemd/user/orca-factory-driver.service.d")
+			if err := os.MkdirAll(dropIns, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			content := "# serve only\n[Service]\nEnvironment=A=1\nMemoryLow=1M\n" + directive + "=value\n"
+			if err := os.WriteFile(filepath.Join(dropIns, "mixed.conf"), []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			runner := &installFakeRunner{}
+			err := installWith(nil, &bytes.Buffer{}, runner)
+			if err == nil || !strings.Contains(err.Error(), "mixed.conf: [Service] "+directive+" ") {
+				t.Fatalf("install did not reject %s by name: %v", directive, err)
+			}
+			for _, path := range []string{".local/bin/orca-factory-driver", ".config/systemd/user/orca-factory-driver.service", ".config/systemd/user/orca-factory-driver-watch.service.d"} {
+				if _, statErr := os.Lstat(filepath.Join(home, path)); !errors.Is(statErr, os.ErrNotExist) {
+					t.Errorf("rejected install wrote %s: %v", path, statErr)
+				}
+			}
+			if len(runner.specs) != 0 {
+				t.Fatal("rejected install ran a command")
+			}
+		})
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -209,8 +210,15 @@ func copyGatewayProxy(driverProxy, gatewayProxy string) error {
 	return os.WriteFile(gatewayProxy, proxy, 0600)
 }
 
+// sharedDropInDirectives are the [Service] directives serve and watch may
+// share: environment and resource limits, neither of which changes what runs.
+var sharedDropInDirectives = []string{
+	"Environment", "EnvironmentFile",
+	"Slice", "MemoryAccounting", "MemoryLow", "OOMScoreAdjust", "ManagedOOMPreference",
+}
+
 // checkSharedDropIns refuses serve drop-ins that would change watch's
-// behaviour: the directory is shared, so only environment may live there.
+// behaviour: the directory is shared, so any directive not listed is refused.
 func checkSharedDropIns(dir string) error {
 	confs, err := filepath.Glob(filepath.Join(dir, "*.conf"))
 	if err != nil {
@@ -231,8 +239,8 @@ func checkSharedDropIns(dir string) error {
 			default:
 				key, _, _ := strings.Cut(line, "=")
 				key = strings.TrimSpace(key)
-				if section != "Service" || (key != "Environment" && key != "EnvironmentFile") {
-					return fmt.Errorf("%s: [%s] %s is not an environment directive; %s is shared with orca-factory-driver-watch.service, so it may only hold [Service] Environment/EnvironmentFile. Move this directive to a separate drop-in outside the shared directory", conf, section, key, dir)
+				if section != "Service" || !slices.Contains(sharedDropInDirectives, key) {
+					return fmt.Errorf("%s: [%s] %s is not an allowed directive; %s is shared with orca-factory-driver-watch.service, so it may only hold [Service] %s. Move this directive to a separate drop-in outside the shared directory", conf, section, key, dir, strings.Join(sharedDropInDirectives, "/"))
 				}
 			}
 		}
