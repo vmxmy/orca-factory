@@ -245,7 +245,9 @@ func TestPiTurnReusesProcessAcrossTurns(t *testing.T) {
 // the next turn.
 func TestPiTurnTimeoutAborts(t *testing.T) {
 	runner, logPath := piTestRunner(t, "hang")
-	runner.PiAbortGrace = 50 * time.Millisecond
+	// pi must be scheduled within the grace to log the abort; a busy CI runner
+	// can hold it back longer than 50ms.
+	runner.PiAbortGrace = time.Second
 	startPiRunner(t, runner)
 	warmPiProc(t, runner, "s-timeout")
 	runner.Timeout = 300 * time.Millisecond
