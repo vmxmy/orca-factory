@@ -71,6 +71,13 @@
       "write": 12.5,
       "write_hour": 20
     },
+    "claude-opus-5-6": {
+      "input": 4,
+      "output": 20,
+      "read": 0.2,
+      "write": 5,
+      "write_hour": 8
+    },
     "claude-opus-5-5": {
       "input": 4,
       "output": 20,
