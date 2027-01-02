@@ -65,7 +65,7 @@ doctor 只检测，不代替下表验收；退出 0 也不代表前置条件全�
 | 仓库已注册 | `orca repo list --json \| jq -r '.result.repos[].path'` 包含 `$REPO` | 路径出现 | `orca repo add <path>`（见 `orca repo add --help`），或在 Orca 里 Add project |
 | 远端与 main | `git -C $REPO remote get-url origin`；`git -C $REPO fetch origin main` | 是 GitHub 仓库，`origin/main` 存在 | 默认分支不是 main 时告诉用户：core 脚本固定用 `origin/main`（gate.sh 的 `GATE_BASE`），需要用户先改默认分支或接受这一限制 |
 
-另外提醒用户两件 CLI 查不到的事（不阻塞，第 6 步再提一次）：Orca Settings → Agents 里 claude 的默认参数要带模型（coordinator 的模型只能在这里设，且是全局的——对本机所有 claude 工人生效；worker 的模型按档位在 `agent-graph.env` 的 `AGENT_TIER_*` 里设，reviewer 在 `AGENT_ROLE_REVIEWER_CMD` 里设，不要写进 Orca）；Orca 里该仓库的 setup 脚本要能在新 worktree 装依赖（`orca` CLI 不能设置它，见第 6 步第 7 条）。
+另外提醒用户一件 CLI 查不到的事（不阻塞，第 6 步再提一次）：Orca 里该仓库的 setup 脚本要能在新 worktree 装依赖（`orca` CLI 不能设置它，见第 6 步第 7 条）。
 
 ## 1. 调研目标仓库（只读）
 
@@ -123,10 +123,10 @@ glob 语法：空格分隔的 bash glob，gate.sh 用 `[[ $f == $g ]]` 匹配，
 只问调研定不了的。有 AskUserQuestion / request_user_input 这类工具就用它，一次把所有问题列出；没有就在一条消息里全部列出再等答复。每题附上你的推荐值与理由，让用户只需确认。
 
 1. 票据主账本：`github` 还是 `feishu`；选 `feishu` 时确认 Base 链接与项目表中的仓库远端。
-2. lane 1 合并策略：coordinator 自合（squash，默认，手册 §6）还是全部人批（lane 1 也开 PR 后转人）。
+2. lane 1 合并策略：driver 的合并通道自动合并（squash，默认）还是全部人批（lane 1 也开 PR 后转人）。
 3. 并发上限 `AGENT_MAX_IN_FLIGHT`：默认 2。
 4. lane 2 / lane 3 路径增补：把你推导的两组 glob 列出来，问有没有要加的（例如他们心里的「不能让机器碰的目录」）。
-5. 没有自动部署时冒烟怎么做：可留空（`AGENT_DEPLOY_WORKFLOW` / `AGENT_SMOKE_CMD` 都为空，coordinator 跳过上线步）；有自动部署就确认工作流名与冒烟 URL。
+5. 没有自动部署时冒烟怎么做：可留空（`AGENT_DEPLOY_WORKFLOW` / `AGENT_SMOKE_CMD` 都为空，合并后没有部署与冒烟步骤）；有自动部署就确认工作流名与冒烟 URL。
 6. 工人安装命令是否正确：把你推导的 `AGENT_INSTALL_CMD` 原样给用户看。
 7. 模型档位：两档（default / strong）各用什么 `agent:model:effort`（列出模板默认值 `codex:gpt-6-astra:medium` / `codex:gpt-6.1-sol:high`，问要不要改）；是否开自动升档（`AGENT_TIER_ESCALATE`，默认 1：被打回后下一轮 correction 升到 strong）。
 
@@ -185,7 +185,7 @@ $FACTORY/bin/orca-factory init $REPO
 如需项目特化（工人跑法、大小上限、生成物、必读文档），不要改 `constitution/` 与 `roles/` 里由 core 分发的文件，而是新增两份覆盖层（模板在 `$FACTORY/templates/`，对照 `examples/zhiyun-ai-dashboard/`）：
 
 - `constitution/local-engineering.md`（来自 `local-engineering.md.example`）：模块大小上限与检查器、生成物目录与生成命令、改某类模块前必读的文档。与 `engineering.md` 并列读取，只能追加。
-- `roles/local-worker.md`（来自 `local-worker.md.example`）：正确的类型检查/测试跑法、禁用跑法、i18n/文案规矩。coordinator 拼 task spec 时接在 `roles/worker.md` 之后。
+- `roles/local-worker.md`（来自 `local-worker.md.example`）：正确的类型检查/测试跑法、禁用跑法、i18n/文案规矩。执行器拼 task spec 时接在 `roles/driver-worker.md` 之后。
 - `constitution/engineering.md`、`workflow.md`、`handoffs.md` 三个名字为共享条款保留；项目目录里的这三份必须与 core 一致，`orca-factory check` 不一致会报 `OVERRIDDEN`。需要别的工作流/交接规矩就写 `local-workflow.md` / `local-handoffs.md`。
 
 验收：`grep -rn '{{' $REPO/scripts/agent-gates/` 无输出；`bash -n $REPO/scripts/agent-gates/gate.project.sh` 通过；`$FACTORY/bin/orca-factory check $REPO` 全部 ok（无 `BEHIND` / `DIFFERS` / `OVERRIDDEN`）。
@@ -248,7 +248,7 @@ PR body 写：接入了什么（三份项目文件 + core 版本，即 `$FACTORY
 4. 建一张小票试跑：Todo 状态，加 `ready-for-agent`，内容是几十行、能写定向断言、只碰 lane 1 路径的改动（用 intake 建，或 `scripts/agent-gates/agent-graph.sh issues create --input <JSON>`）。
 5. `driver serve` 领票后，看票据评论、PR、`orca-factory-driver status` 与 `scripts/agent-gates/agent-graph.sh ledger stats`。
 6. 看板：停止本机 Orca（应用与 `orca serve`）后运行 `$FACTORY/bin/orca-factory board-columns` 写入 driver 阶段列，启动 Orca 后用 `--check` 确认；之后在 Orca workspace 看板查看票的流转。
-7. 两个 Orca 设置：Settings → Agents 里 claude 默认参数要带模型；该仓库的 setup 脚本要能在新 worktree 里装依赖（内容基本等于 `AGENT_INSTALL_CMD`），否则工人在空 worktree 里跑不了测试。`orca repo` 没有设置 hooks 的子命令，Settings → Repository → Hooks 只能在 UI 里配，留给用户。源码显示 `orca.yaml` 还支持 `scripts.setup`、`scripts.archive`、`setupAgentStartupPolicy`（官网未写）；提交进 git 的 setup 脚本是否触发信任确认、无人值守时是否卡住**未核实**，因此仍以 UI 设置为已验证路径，`orca.yaml` 这几项只在 PR body 里建议，不自己提交。能进 git 的两项只在 PR body 里建议，不自己提交（超出第 7 步允许的改动范围）：仓库根 `orca.yaml` 的 `worktree.sharedDirectories`（共享被 gitignore 的大目录，如 `node_modules`）、`.worktreeinclude`（复制 `.env` 等被 gitignore 的文件，每行一个字面路径）。
+7. 一个 Orca 设置：该仓库的 setup 脚本要能在新 worktree 里装依赖（内容基本等于 `AGENT_INSTALL_CMD`），否则工人在空 worktree 里跑不了测试。`orca repo` 没有设置 hooks 的子命令，Settings → Repository → Hooks 只能在 UI 里配，留给用户。源码显示 `orca.yaml` 还支持 `scripts.setup`、`scripts.archive`、`setupAgentStartupPolicy`（官网未写）；提交进 git 的 setup 脚本是否触发信任确认、无人值守时是否卡住**未核实**，因此仍以 UI 设置为已验证路径，`orca.yaml` 这几项只在 PR body 里建议，不自己提交。能进 git 的两项只在 PR body 里建议，不自己提交（超出第 7 步允许的改动范围）：仓库根 `orca.yaml` 的 `worktree.sharedDirectories`（共享被 gitignore 的大目录，如 `node_modules`）、`.worktreeinclude`（复制 `.env` 等被 gitignore 的文件，每行一个字面路径）。
 
 ## 附：自接入（`$REPO` 就是 `$FACTORY`）
 
