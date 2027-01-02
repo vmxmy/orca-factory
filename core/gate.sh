@@ -324,8 +324,16 @@ if [[ -f "$PROJECT_GATE" ]]; then
   fi
   export GATE_CHANGED="$CHANGED"
   # The project gate must not inherit fd 9: a leftover daemon would hold the lock.
-  if ! run project "$WT" "bash '$PROJECT_GATE'" 9>&-; then
+  rc=0
+  run project "$WT" "bash '$PROJECT_GATE'" 9>&- || rc=$?
+  if [[ "$rc" != 0 ]]; then
     step="$(printf '%s' "$OUT" | sed -n 's/^== //p' | tail -n 1)"
+    # 75 (EX_TEMPFAIL) is the project gate's word for a broken environment. Not 2: make returns 2 for any failed recipe.
+    if [[ "$rc" == 75 ]]; then
+      log "--- [project] infrastructure failure: ${step:-project}"
+      echo "project gate infrastructure failure: ${step:-project} (see $LOG)" >&2
+      exit 2
+    fi
     verdict red "${step:-project}" "project check ${step:-} failed" "$(tail20)"
   fi
   exec 9>&-

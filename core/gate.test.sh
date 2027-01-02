@@ -482,6 +482,16 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$R/scripts/agent-gates/gate.project.sh
 out="$(TMPDIR="$TMP" GATE_PROJECT_SRC=worktree timeout 60 "$GATE" "$R" "$S")" || { echo "ASSERT: gate after SIGKILLed holder did not finish within 60s (stale heavy lock)"; exit 1; }
 [[ "$(field "$out" VERDICT)" == green ]]
 
+# The project gate exits 75 for a broken environment: exit 2, no VERDICT. Any other failure, including make's 2, stays red
+R="$(mkrepo projectinfra)"; mkdir -p "$R/scripts/agent-gates"; echo changed > "$R/src/a.js"
+S="$(spec 'UNIT: projectinfra' 'SCOPE: src/* scripts/*' 'CHECK: true')"
+for pair in 75:2: 2:1:red 1:1:red; do
+  IFS=: read -r code want verdict <<< "$pair"
+  printf '#!/usr/bin/env bash\necho "== image"; exit %s\n' "$code" > "$R/scripts/agent-gates/gate.project.sh"
+  rc=0; out="$(TMPDIR="$TMP" GATE_PROJECT_SRC=worktree "$GATE" "$R" "$S" 2>&1)" || rc=$?
+  [[ $rc == "$want" && "$(field "$out" VERDICT)" == "$verdict" && "$out" == *image* ]] || { printf 'ASSERT: project gate exit %s: want rc=%s VERDICT=%s, got rc=%s\n%s\n' "$code" "$want" "$verdict" "$rc" "$out"; exit 1; }
+done
+
 # Timing out on a held heavy lock is infrastructure (exit 2, no VERDICT), not a red verdict on the diff
 rm -f "$TMP/started"
 printf '#!/usr/bin/env bash\ntouch "%s/started"\n' "$TMP" > "$R/scripts/agent-gates/gate.project.sh"

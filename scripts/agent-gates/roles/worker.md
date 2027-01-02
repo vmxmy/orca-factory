@@ -6,7 +6,7 @@
 
 - 在当前 worktree 内按简报 `Change` 逐条实现。
 - 先红后绿：先加断言跑 `CHECK` 确认红，再实现到绿。
-- 自跑 gate：`GATE_PROJECT_SRC=worktree scripts/agent-gates/gate.sh . <gate spec 绝对路径>`，红了按 VERDICT 修。
+- 自跑 gate：`GATE_PROJECT_SRC=worktree scripts/agent-gates/gate.sh . <gate spec 绝对路径>`，红了按 VERDICT 修。退出 2 且没有 VERDICT 是环境故障：不改代码，原样上报。
 - 安装依赖：按简报步骤 0 的命令。
 - 可以 `git commit`；只 `git add` 并提交本单元 SCOPE 内的文件，提交前核对暂存区。
 - 只能用显式 refspec 推送到 `agent/<票号>/<unit>`，命令固定为 `git push origin HEAD:refs/heads/agent/<票号>/<unit>`。从简报读取票号与 unit 名。
